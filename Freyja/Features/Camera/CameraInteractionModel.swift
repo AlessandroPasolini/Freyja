@@ -46,11 +46,17 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     /// Por opción, en orden de lectura (`SettingsSheetOption`). Solo cuenta en los interruptores (macro y nivel), que
     /// empiezan apagados.
     private(set) var settingsOptionsOn = SettingsSheetOption.allCases.map(\.isOnByDefault)
+    /// Hasta dónde llega el desplazamiento de las opciones de la hoja (para colocar sus botones), en puntos de diseño.
+    private(set) var settingsScrollOffset: CGFloat = 0
     /// Popover «Ajustes de captura», que abre el botón izquierdo de la barra inferior.
     private(set) var isCaptureSettingsShown = false
     private(set) var captureSettings = CaptureSettings()
     /// Panel de parámetro abierto (obturación, balance de blancos…), que ocupa la barra inferior; `nil` si no hay ninguno.
     private(set) var shownParameterPanel: SettingsSheetOption?
+    /// Fijado, el histograma sigue a la vista aunque se cierre el panel que lo trajo.
+    private(set) var isHistogramPinned = false
+    /// Último histograma de la vista previa; lo mide la vista Metal mientras algún panel lo muestra.
+    private(set) var histogram = Histogram.empty
     private(set) var parameters = ParameterPanels()
     /// Perfil elegido en el segmentado de la hoja; los demás guardan sus ajustes en `savedProfiles`.
     private(set) var captureProfile = CaptureProfile.photo
@@ -90,6 +96,10 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     @ObservationIgnored private var optionOnAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var optionHighlightAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var sheetDragStartPresentation: Double?
+    /// Desplazamiento de las opciones de la hoja en puntos de diseño, animado para el render.
+    @ObservationIgnored private var settingsScroll = AnimatedValue(0)
+    /// Al empezar a desplazar las opciones, su desplazamiento de partida; `nil` si el arrastre mueve la hoja entera.
+    @ObservationIgnored private var settingsScrollDragStart: CGFloat?
     @ObservationIgnored private var isSheetDismissArmed = false
     @ObservationIgnored private var hapticSequence = 0
 
@@ -462,6 +472,9 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         isFilterStripShown = false
         shownParameterPanel = nil
         isSettingsSheetShown = true
+        // Se abre siempre por las tres primeras filas, las del documento
+        settingsScroll.jump(to: 0)
+        settingsScrollOffset = 0
         animateSheet(to: 1, motion: CameraMotionTokens.sheetAppear)
     }
 
@@ -469,13 +482,30 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         guard isSettingsSheetShown else { return }
         isSettingsSheetShown = false
         sheetDragStartPresentation = nil
+        settingsScrollDragStart = nil
         optionPressAmounts = [:]
         animateSheet(to: 0, motion: CameraMotionTokens.sheetDisappear)
     }
 
-    /// `translationY` en puntos de diseño, positivo hacia abajo.
+    /// `translationY` en puntos de diseño, positivo hacia abajo. Deslizar hacia arriba, o hacia abajo con la hoja ya
+    /// desplazada, recorre las filas de opciones; hacia abajo desde las primeras filas, baja la hoja para cerrarla.
     func sheetDragChanged(translationY: CGFloat) {
-        guard isSettingsSheetShown, !reduceMotion else { return }
+        guard isSettingsSheetShown else { return }
+        if sheetDragStartPresentation == nil, settingsScrollDragStart == nil, maximumSettingsScroll > 0,
+           translationY < 0 || settingsScrollOffset > 0 {
+            settingsScrollDragStart = settingsScrollOffset
+        }
+        if let start = settingsScrollDragStart {
+            var offset = start - translationY
+            let maximum = maximumSettingsScroll
+            // Más allá de los extremos, efecto goma como el de la hoja
+            if offset < 0 { offset *= CGFloat(CameraMotionTokens.sheetRubberBand) }
+            if offset > maximum { offset = maximum + (offset - maximum) * CGFloat(CameraMotionTokens.sheetRubberBand) }
+            settingsScroll.jump(to: Double(offset))
+            settingsScrollOffset = offset
+            return
+        }
+        guard !reduceMotion else { return }
         let start = sheetDragStartPresentation ?? sheetPresentation.value(at: clock())
         sheetDragStartPresentation = start
         let travel = Double(CameraMotionTokens.sheetTravel)
@@ -492,6 +522,15 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     }
 
     func sheetDragEnded(predictedTranslationY: CGFloat) {
+        if let start = settingsScrollDragStart {
+            settingsScrollDragStart = nil
+            // Se asienta en una fila entera, la más cercana a donde iba el gesto
+            let pitch = SettingsSheetLayout.rowPitch
+            let projected = start - predictedTranslationY
+            let target = min(max((projected / pitch).rounded() * pitch, 0), maximumSettingsScroll)
+            animateSettingsScroll(to: target)
+            return
+        }
         guard let start = sheetDragStartPresentation else { return }
         sheetDragStartPresentation = nil
         isSheetDismissArmed = false
@@ -501,6 +540,29 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         } else {
             sheetPresentation.animate(to: 1, at: clock(), motion: CameraMotionTokens.sheetSettle)
         }
+    }
+
+    /// Una fila más arriba o más abajo (acción de desplazamiento de VoiceOver). Devuelve si se movió.
+    @discardableResult
+    func scrollSettingsSheet(rows: Int) -> Bool {
+        let pitch = SettingsSheetLayout.rowPitch
+        let target = min(max(settingsScrollOffset + CGFloat(rows) * pitch, 0), maximumSettingsScroll)
+        guard abs(target - settingsScrollOffset) > 0.5 else { return false }
+        animateSettingsScroll(to: target)
+        return true
+    }
+
+    private var maximumSettingsScroll: CGFloat {
+        SettingsSheetLayout.maximumScroll(optionCount: SettingsSheetOption.allCases.count)
+    }
+
+    private func animateSettingsScroll(to target: CGFloat) {
+        if reduceMotion {
+            settingsScroll.jump(to: Double(target))
+        } else {
+            settingsScroll.animate(to: Double(target), at: clock(), motion: CameraMotionTokens.sheetSettle)
+        }
+        settingsScrollOffset = target
     }
 
     func setOptionPressed(_ isPressed: Bool, index: Int) {
@@ -654,7 +716,32 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         emitHaptic(parameters.toggleLock(option))
     }
 
+    /// Botón contextual de abajo del panel. Ningún parámetro declara todavía acciones (las elige el autor): cuando las
+    /// haya, cada una se resuelve aquí por su `id`.
+    func performParameterContextAction(_ id: String, for option: SettingsSheetOption) {}
+
+    // MARK: - Paneles contextuales
+
+    /// El histograma aparece mientras se ajusta algo de la exposición y se queda si se fija (diseño v2, Contextual).
+    var isHistogramShown: Bool {
+        guard !isSettingsSheetShown else { return false }
+        return isHistogramPinned || shownParameterPanel.map(Self.exposureOptions.contains) == true
+    }
+
+    private static let exposureOptions: Set<SettingsSheetOption> = [.shutter, .iso, .exposureCompensation, .aperture]
+
+    func toggleHistogramPin() {
+        isHistogramPinned.toggle()
+        emitHaptic(isHistogramPinned ? CameraMotionTokens.optionOnHaptic : CameraMotionTokens.optionOffHaptic)
+    }
+
     // MARK: - CameraSceneStateProvider
+
+    var wantsHistogram: Bool { isHistogramShown }
+
+    func histogramSampled(_ histogram: Histogram) {
+        self.histogram = histogram
+    }
 
     func sceneState(at time: TimeInterval) -> CameraSceneState {
         // La cúpula del selector lleva la escala del zoom en lugar de las marcas del documento
@@ -667,7 +754,8 @@ final class CameraInteractionModel: CameraSceneStateProvider {
                                                            optionPressAmounts: optionPressAmounts.mapValues { $0.value(at: time) },
                                                            optionOnAmounts: optionOnAmounts.mapValues { $0.value(at: time) },
                                                            growth: sheetGrowth.value(at: time),
-                                                           optionContents: settingsOptionContents(at: time)),
+                                                           optionContents: settingsOptionContents(at: time),
+                                                           scrollOffset: settingsScroll.value(at: time)),
                          iconRotationDegrees: iconRotation.value(at: time),
                          iconOpacity: iconOpacity.value(at: time),
                          iconActiveAmounts: iconActiveAmounts.mapValues { $0.value(at: time) },

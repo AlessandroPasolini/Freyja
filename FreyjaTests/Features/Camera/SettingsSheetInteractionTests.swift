@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Freyja
@@ -38,13 +39,18 @@ struct SettingsSheetInteractionTests {
         #expect(!model.sceneState(at: clock.now + CameraMotionTokens.sheetDisappear.duration).settingsSheet.isVisible)
     }
 
-    @Test func draggingUpOnlyStretchesALittle() {
+    /// Hacia arriba no sube la hoja: recorre las filas de opciones (decisión del autor del 18/12/2026) y, pasada la
+    /// última, solo estira un poco.
+    @Test func draggingUpScrollsTheOptionsAndOnlyStretchesALittlePastTheLastRow() {
         let (model, clock) = makeInteractionModel()
         model.showSettingsSheet()
         clock.now += 1
-        model.sheetDragChanged(translationY: -CameraMotionTokens.sheetTravel)
-        let presentation = model.sceneState(at: clock.now).settingsSheet.presentation
-        #expect(abs(presentation - (1 + CameraMotionTokens.sheetRubberBand)) < 1e-9)
+        let maximum = SettingsSheetLayout.maximumScroll(optionCount: SettingsSheetOption.allCases.count)
+        let extra = CameraMotionTokens.sheetTravel
+        model.sheetDragChanged(translationY: -(maximum + extra))
+        let sheet = model.sceneState(at: clock.now).settingsSheet
+        #expect(sheet.presentation == 1)
+        #expect(abs(sheet.scrollOffset - Double(maximum + extra * CGFloat(CameraMotionTokens.sheetRubberBand))) < 1e-6)
     }
 
     @Test func crossingTheDismissThresholdTicksOnceEachWay() {
@@ -62,12 +68,40 @@ struct SettingsSheetInteractionTests {
         #expect(model.hapticCue != armed, "volver por debajo del umbral también avisa")
     }
 
-    @Test func theNineOptionsFollowTheGridInReadingOrder() {
-        #expect(SettingsSheetOption.allCases.count == SettingsSheetStyleSheet.options.count)
+    @Test func theOptionsFollowTheGridInReadingOrderAndZebraComesAfterTheNine() {
+        #expect(SettingsSheetStyleSheet.options.count == SettingsSheetLayout.documentOptionCount)
         #expect(SettingsSheetOption.allCases == [.shutter, .whiteBalance, .iso, .depth, .tint, .exposureCompensation,
-                                                 .aperture, .macro, .level])
+                                                 .aperture, .macro, .level, .zebra])
         #expect(SettingsSheetOption.iso.glyph(isOn: false) == .text("ISO"))
-        #expect(SettingsSheetOption.allCases.filter(\.isToggle) == [.macro, .level])
+        #expect(SettingsSheetOption.allCases.filter(\.isToggle) == [.macro, .level, .zebra])
+        // Zebra, la décima, va en la primera columna de la cuarta fila: la receta de la primera, una fila por debajo de la tercera
+        let zebra = SettingsSheetOption.zebra.rawValue
+        #expect(SettingsSheetLayout.recipeIndex(of: zebra) == 0)
+        #expect(SettingsSheetLayout.frame(of: zebra, scroll: 0).minY > SettingsSheetLayout.viewport.maxY, "en reposo no se ve")
+        #expect(SettingsSheetLayout.frame(of: 6, scroll: 0).maxY < SettingsSheetLayout.viewport.maxY, "la tercera fila sí")
+    }
+
+    @Test func draggingUpScrollsToTheNextRowAndZebraToggles() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        let pitch = SettingsSheetLayout.rowPitch
+        model.sheetDragChanged(translationY: -pitch * 0.7)
+        #expect(model.sceneState(at: clock.now).settingsSheet.presentation == 1, "hacia arriba no mueve la hoja")
+        model.sheetDragEnded(predictedTranslationY: -pitch * 0.7)
+        #expect(model.settingsScrollOffset == pitch, "se asienta en la fila siguiente")
+        let scrolled = model.sceneState(at: clock.now + 1).settingsSheet.scrollOffset
+        #expect(abs(scrolled - Double(pitch)) < 0.001)
+        let zebra = SettingsSheetOption.zebra.rawValue
+        #expect(SettingsSheetLayout.viewport.contains(CGPoint(x: SettingsSheetLayout.frame(of: zebra, scroll: pitch).midX,
+                                                              y: SettingsSheetLayout.frame(of: zebra, scroll: pitch).midY)))
+        model.toggleOption(zebra)
+        #expect(model.isOptionOn(.zebra) && model.shownParameterPanel == nil, "es un interruptor")
+        // Ya desplazada, hacia abajo vuelve a las primeras filas en lugar de cerrar la hoja
+        model.sheetDragChanged(translationY: pitch)
+        model.sheetDragEnded(predictedTranslationY: pitch)
+        #expect(model.settingsScrollOffset == 0 && model.isSettingsSheetShown)
+        #expect(!model.scrollSettingsSheet(rows: -1), "no hay nada por encima")
+        #expect(model.scrollSettingsSheet(rows: 1))
     }
 
     @Test func togglesTurnYellowWhenOnAndWhiteWhenOff() {

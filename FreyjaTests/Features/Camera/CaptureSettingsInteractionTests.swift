@@ -37,6 +37,13 @@ struct CaptureSettingsInteractionTests {
         #expect(model.captureSettings.compression == 0.2)
     }
 
+    /// Diseño v2, Formats: la opción extra solo existe con los formatos que la necesitan.
+    @Test func extraOptionsFollowTheFormat() {
+        #expect(CaptureFileFormat.raw.extraOptions.isEmpty)
+        #expect(CaptureFileFormat.heif.extraOptions == [.compression])
+        #expect(CaptureFileFormat.jpeg.extraOptions == [.compression])
+    }
+
     @Test func choosingAnotherValueTicksOnce() {
         let (model, _) = makeInteractionModel()
         model.setCaptureContainer(.dng)

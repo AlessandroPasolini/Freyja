@@ -38,7 +38,7 @@ struct DesignSegmentedControl: View {
                         .frame(width: slotWidth * scale, height: selection.frame.height * scale)
                         .background {
                             if segment.isSelected {
-                                RoundedRectangle(cornerRadius: selection.cornerRadius * scale)
+                                selection.roundedRectangle(scale: scale)
                                     .fill(Color(designRGBA: selection.color).opacity(selection.opacity))
                                     .transition(.opacity)
                             }
@@ -55,7 +55,14 @@ struct DesignSegmentedControl: View {
         }
         .padding(.horizontal, inset * scale)
         .frame(width: track.frame.width * scale, height: track.frame.height * scale)
-        .background(RoundedRectangle(cornerRadius: track.cornerRadius * scale).fill(Color(designRGBA: track.color).opacity(track.opacity)))
+        .background(track.roundedRectangle(scale: scale).fill(Color(designRGBA: track.color).opacity(track.opacity)))
         .animation(reduceMotion ? nil : .motion(CameraMotionTokens.optionToggle), value: segments.map(\.isSelected))
+    }
+}
+
+extension DesignV2Shape {
+    /// La forma del documento en puntos de vista, con esquina continua si el documento la usa.
+    func roundedRectangle(scale: CGFloat) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius * scale, style: isContinuous ? .continuous : .circular)
     }
 }

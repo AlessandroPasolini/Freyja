@@ -39,6 +39,7 @@ struct MetalCompositeView: UIViewRepresentable {
         private let commandQueue: MTLCommandQueue
         private let renderer: CameraCompositeRenderer
         private let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        private lazy var histogramSampler = HistogramSampler(context: renderer.context)
 
         init(source: BackgroundSource?, galleryPhotoSource: GalleryPhotoSource?, stateProvider: CameraSceneStateProvider) {
             guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -67,6 +68,11 @@ struct MetalCompositeView: UIViewRepresentable {
             let captureFrame = state.captureFrame ?? CaptureFrameGeometry.documentFrame
             let background = source?.backgroundImage(for: space, captureFrame: captureFrame)
                 ?? CIImage(color: .black).cropped(to: space.pixelExtent)
+            if stateProvider.wantsHistogram,
+               let histogram = histogramSampler.sample(background, region: space.pixelRect(fromDesign: captureFrame),
+                                                       at: CACurrentMediaTime()) {
+                stateProvider.histogramSampled(histogram)
+            }
             let composite = renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state,
                                              galleryPhoto: galleryPhotoSource?.latestPhoto)
 

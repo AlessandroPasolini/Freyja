@@ -97,12 +97,22 @@ struct CaptureSettingsPopover: View {
         }
     }
 
-    /// Marcador de posición del documento: todavía no hay nada que elegir.
+    /// Opción propia del formato elegido (diseño v2, Formats): solo aparece con los formatos que la necesitan. Hoy solo
+    /// hay una por formato; con varias, el diseño prevé recorrerlas con un deslizador vertical (pendiente de diseño).
     private var extraOptionRow: some View {
-        menuRow(Style.rows[2], title: Text("Opción extra"), value: "?", identifier: "captureExtraOption") {
-            Button("Sin opciones todavía") {}
-                .disabled(true)
+        let options = model.captureSettings.format.extraOptions
+        let value = options.first.map { String(localized: $0.title) } ?? String(localized: "Ninguna")
+        return menuRow(Style.rows[2], title: Text("Opción extra"), value: value, identifier: "captureExtraOption") {
+            if options.isEmpty {
+                Button("Sin opciones para este formato") {}
+                    .disabled(true)
+            } else {
+                ForEach(options, id: \.self) { option in
+                    Button {} label: { Label { Text(option.title) } icon: { Image(systemName: "checkmark") } }
+                }
+            }
         }
+        .animation(.motion(CameraMotionTokens.optionToggle), value: options)
     }
 
     /// Ubicación en los metadatos, apagada por omisión. Está lista (modelo, permiso y guardado), pero aún no se muestra:

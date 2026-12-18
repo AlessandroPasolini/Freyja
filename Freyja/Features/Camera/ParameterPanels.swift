@@ -48,6 +48,21 @@ nonisolated struct ParameterPanelContent: Equatable, Sendable {
     let chips: [ParameterChip]
     let isLocked: Bool
     let isAtDefault: Bool
+    /// Botones redondos de abajo (diseño v2, Config): funciones propias del parámetro, como mucho dos, en el orden de
+    /// los huecos (izquierdo, derecho). Sin acción, el hueco no se dibuja.
+    var contextActions: [ParameterContextAction] = []
+}
+
+/// Función contextual de un parámetro en uno de los dos botones redondos de abajo del panel. Todavía no hay ninguna:
+/// el autor elegirá cuáles (ver FREYJA_SPEC.md §2.5).
+nonisolated struct ParameterContextAction: Equatable, Sendable, Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    var isOn = false
+
+    /// Huecos de botón que hay en el panel.
+    static let slotCount = 2
 }
 
 /// Los siete paneles de parámetro de la hoja de ajustes. Cada acción devuelve la respuesta háptica que toca, o `nil` si no
@@ -69,7 +84,7 @@ nonisolated struct ParameterPanels: Equatable, Sendable {
         case .tint: ParameterSetting(mode: .manual, index: catalog.index(of: 0, in: catalog.tint))
         case .exposureCompensation: ParameterSetting(mode: .manual, index: catalog.index(of: 0, in: catalog.exposureCompensation))
         case .aperture: ParameterSetting(mode: .automatic, index: catalog.index(of: 1.8, in: catalog.apertures))
-        case .shutter, .macro, .level: ParameterSetting(mode: .manual, index: 0)
+        case .shutter, .macro, .level, .zebra: ParameterSetting(mode: .manual, index: 0)
         }
     }
 
@@ -81,7 +96,7 @@ nonisolated struct ParameterPanels: Equatable, Sendable {
         case .tint: ParameterCatalog.tint
         case .exposureCompensation: ParameterCatalog.exposureCompensation
         case .aperture: ParameterCatalog.apertures
-        case .shutter, .macro, .level: []
+        case .shutter, .macro, .level, .zebra: []
         }
     }
 
@@ -93,7 +108,7 @@ nonisolated struct ParameterPanels: Equatable, Sendable {
         case .tint: ParameterCatalog.tintText(value)
         case .exposureCompensation: ParameterCatalog.exposureCompensationText(value)
         case .aperture: ParameterCatalog.apertureText(value)
-        case .shutter, .macro, .level: ""
+        case .shutter, .macro, .level, .zebra: ""
         }
     }
 
@@ -242,7 +257,7 @@ nonisolated struct ParameterPanels: Equatable, Sendable {
             }
         case .aperture:
             return [automatic] + ParameterCatalog.apertureReferences.map { reference($0, text: ParameterCatalog.apertureText($0)) }
-        case .shutter, .macro, .level:
+        case .shutter, .macro, .level, .zebra:
             return []
         }
     }

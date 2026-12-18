@@ -30,8 +30,14 @@ struct CameraControlsOverlay: View {
             if model.isCaptureSettingsShown {
                 captureSettingsLayer
             }
+            if model.isHistogramShown {
+                HistogramPanel(model: model, scale: scale)
+                    .position(position(of: DesignV2StyleSheet.Contextual.main1.frame))
+                    .transition(.opacity)
+            }
         }
         .animation(captureSettingsAnimation, value: model.isCaptureSettingsShown)
+        .animation(.motion(CameraMotionTokens.optionToggle), value: model.isHistogramShown)
         .animation(filterStripAnimation, value: model.isFilterStripShown)
         .animation(parameterPanelAnimation, value: model.shownParameterPanel)
         .onChange(of: model.aspectRatio) { _, newValue in announcedAspectRatio = newValue }
@@ -67,16 +73,17 @@ struct CameraControlsOverlay: View {
                     .position(x: frame.midX * scale, y: (frame.minY + 40) * scale)
                     .transition(.opacity)
             }
-            ForEach(CameraControl.allCases.filter { $0 != .captureMode }, id: \.self) { control in
+            // El selector de filtros ocupa la barra inferior: sus botones se quitan y la barra superior sigue
+            ForEach(CameraControl.allCases.filter { $0 != .captureMode && (!model.isFilterStripShown || $0.isToggle) },
+                    id: \.self) { control in
                 controlButton(control)
             }
-            if let start = model.recordingStartDate {
+            if model.isFilterStripShown {
+                filterPanel
+            } else if let start = model.recordingStartDate {
                 recordingTimer(since: start)
             } else {
                 captureModePicker
-            }
-            if model.isFilterStripShown {
-                filterStrip
             }
             if shownMicrophoneWarning != nil {
                 microphoneWarning
@@ -139,15 +146,10 @@ struct CameraControlsOverlay: View {
             .animation(reduceMotion ? nil : .motion(CameraMotionTokens.aspectRatioChange), value: model.aspectRatio)
     }
 
-    /// Encima de la barra inferior y de lado a lado, con el margen de los ajustes de captura.
-    private var filterStrip: some View {
-        let bottomBarTop = CameraShapes[.frostedBarBottom].bounds.minY
-        let margin = CameraMotionTokens.captureSettingsMargin
-        return FilterStrip(model: model)
-            .frame(width: (CameraStyleSheet.canvasSize.width - 2 * margin) * scale)
-            // Una caja desde arriba del lienzo hasta encima de la barra, con la tira apoyada en su borde inferior
-            .frame(width: CameraStyleSheet.canvasSize.width * scale, height: (bottomBarTop - margin) * scale, alignment: .bottom)
-            .position(x: CameraStyleSheet.canvasSize.width / 2 * scale, y: (bottomBarTop - margin) / 2 * scale)
+    /// Selector de filtros del diseño v2, en el sitio de la barra inferior, como el panel de parámetro.
+    private var filterPanel: some View {
+        FilterPanel(model: model, scale: scale)
+            .position(position(of: ParameterPanelLayout().frame))
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 
@@ -236,7 +238,7 @@ struct CameraControlsOverlay: View {
                 .foregroundStyle(Color(designRGBA: label.color).opacity(label.opacity))
                 .frame(width: background.frame.width * scale, height: background.frame.height * scale)
                 .background(Color(designRGBA: background.color).opacity(background.opacity),
-                            in: RoundedRectangle(cornerRadius: background.cornerRadius * scale))
+                            in: background.roundedRectangle(scale: scale))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(model.isRecordingPaused ? Text("Grabación en pausa") : Text("Grabando"))
                 .accessibilityValue(Text(time))
@@ -253,7 +255,7 @@ struct CameraControlsOverlay: View {
             Circle()
                 .fill(Color(designRGBA: face.color).opacity(face.opacity))
                 .frame(width: face.frame.width * scale, height: face.frame.height * scale)
-            RoundedRectangle(cornerRadius: symbol.cornerRadius * scale)
+            symbol.roundedRectangle(scale: scale)
                 .fill(Color(designRGBA: symbol.color).opacity(symbol.opacity))
                 .frame(width: symbol.frame.width * scale, height: symbol.frame.height * scale)
                 .offset(x: (symbol.frame.midX - face.frame.midX) * scale, y: (symbol.frame.midY - face.frame.midY) * scale)
@@ -352,10 +354,18 @@ struct CameraControlsOverlay: View {
                 .position(position(of: panel))
                 .accessibilityHidden(true)
             grabber
-            ForEach(SettingsSheetStyleSheet.options.indices, id: \.self) { index in
-                optionButton(index)
+            ForEach(SettingsSheetOption.allCases, id: \.self) { option in
+                optionButton(option.rawValue)
             }
             profilePicker(above: panel)
+        }
+        .accessibilityScrollAction { edge in
+            // Pasar a la fila siguiente o volver a la anterior; las opciones fuera de la ventana siguen accesibles
+            switch edge {
+            case .bottom: model.scrollSettingsSheet(rows: 1)
+            case .top: model.scrollSettingsSheet(rows: -1)
+            default: break
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("camera.settingsSheet")
@@ -403,14 +413,17 @@ struct CameraControlsOverlay: View {
     }
 
     private func optionButton(_ index: Int) -> some View {
-        let option = SettingsSheetStyleSheet.options[index]
-        // El círculo y su texto forman un solo control
-        let frame = CameraShapes[option.circle.shape].bounds.union(CameraShapes[option.label.shape].bounds)
+        // El círculo y su texto forman un solo control; con la hoja desplazada, solo recoge toques dentro de la ventana
+        let frame = SettingsSheetLayout.frame(of: index, scroll: model.settingsScrollOffset)
+        let isInView = SettingsSheetLayout.viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
         let sheetOption = SettingsSheetOption(rawValue: index)
         let isToggle = sheetOption?.isToggle ?? false
         let isOn = model.settingsOptionsOn[index]
         return Button { model.toggleOption(index) } label: { hitArea(size: frame.size) }
             .buttonStyle(PressReportingButtonStyle { isPressed in model.setOptionPressed(isPressed, index: index) })
+            // Arrastrar sobre una opción también desplaza las filas o baja la hoja
+            .simultaneousGesture(sheetDrag)
+            .allowsHitTesting(isInView)
             .position(position(of: frame))
             .accessibilityLabel(Text(verbatim: sheetOption?.title ?? ""))
             .accessibilityValue(isToggle ? (isOn ? Text("Activado") : Text("Desactivado")) : Text(verbatim: ""))

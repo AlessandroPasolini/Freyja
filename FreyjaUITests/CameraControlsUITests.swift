@@ -38,9 +38,10 @@ final class CameraControlsUITests: CameraScreenTestCase {
     func testFiltersOpenTheirStripAndApplyAFilter() {
         control("filters").tap()
         XCTAssertTrue(control("filterStrip").waitForExistence(timeout: 2))
-        control("filter.mono").tap()
-        XCTAssertEqual(control("filters").value as? String, "Mono")
-        control("filters").tap()
+        XCTAssertFalse(control("shutter").exists, "el selector ocupa la barra inferior")
+        control("filterCarousel").swipeLeft()
+        XCTAssertNotEqual(control("filters").value as? String, "Original")
+        control("filterBack").tap()
         XCTAssertTrue(control("filterStrip").waitForNonExistence(timeout: 2))
     }
 }

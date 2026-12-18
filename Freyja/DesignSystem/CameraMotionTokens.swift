@@ -91,11 +91,17 @@ nonisolated enum CameraMotionTokens {
     static let gridLineWidth: CGFloat = 1
     /// Trazo discontinuo de la guía áurea, en puntos de vista (trazo, hueco), como el SVG de referencia.
     static let goldenGridDash: [CGFloat] = [6, 3]
-    /// Tira de filtros: entra subiendo desde la barra inferior.
+    /// Selector de filtros: entra subiendo desde la barra inferior.
     static let filterStripAppear = MotionCurve(duration: 0.3, x1: 0.05, y1: 0.7, x2: 0.1, y2: 1.0)
     static let filterStripDisappear = MotionCurve(duration: 0.2, x1: 0.3, y1: 0.0, x2: 0.8, y2: 0.15)
-    /// Lado de cada muestra de filtro, en puntos de vista: por encima de la zona táctil mínima.
-    static let filterSwatchSize: CGFloat = 54
+    /// Carrusel de filtros (diseño v2): recorrido mínimo para que un toque no se tome por arrastre, y curva con la que
+    /// la fila se asienta en el filtro elegido.
+    static let filterCarouselDragThreshold: CGFloat = 8
+    static let filterCarouselSettle = MotionCurve(duration: 0.3, x1: 0.2, y1: 0.8, x2: 0.3, y2: 1.0)
+    /// Histograma: parte de cada hueco que ocupa la barra (barras gruesas, como la referencia del autor) y opacidad del
+    /// gris de la luminancia, detrás de los colores.
+    static let histogramBarFill: CGFloat = 0.8
+    static let histogramLuminanceOpacity = 0.45
 
     // MARK: - Obturador en modo vídeo
 

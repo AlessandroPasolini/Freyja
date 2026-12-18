@@ -15,6 +15,21 @@ nonisolated enum CaptureFileFormat: String, CaseIterable, Sendable {
 
     /// RAW se guarda sin compresión con pérdida: el control de compresión se apaga, como en Ajustes.pxd.
     var allowsCompression: Bool { self != .raw }
+
+    /// Opciones que solo tienen sentido con este formato (diseño v2, Formats, A5). La fila «Opción extra» del globo
+    /// las muestra; sin ninguna, la fila queda sin efecto y la sección de abajo se apaga.
+    var extraOptions: [CaptureExtraOption] { allowsCompression ? [.compression] : [] }
+}
+
+/// Opción propia de un formato, que se ajusta con el control de la parte baja del globo.
+nonisolated enum CaptureExtraOption: String, CaseIterable, Sendable {
+    case compression
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .compression: "Compresión"
+        }
+    }
 }
 
 /// Contenedor del archivo. Marcador de posición, como el formato.

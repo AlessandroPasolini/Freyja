@@ -47,7 +47,7 @@ struct ParameterPanel: View {
                 .accessibilityValue(content.isLocked ? Text("Activado") : Text("Desactivado"))
                 .accessibilityAddTraits(.isToggle)
                 wheel(content)
-                stepButtons(content)
+                contextButtons(content)
                 segmented(content)
             }
             .shadow(color: .black.opacity(CameraMotionTokens.parameterPanelHaloOpacity), radius: CameraMotionTokens.parameterPanelHaloRadius * scale)
@@ -62,26 +62,8 @@ struct ParameterPanel: View {
 
     // MARK: - Fondo
 
-    /// Negro donde la cámara ya tiene su fondo negro; velo negro donde la toma entra en el panel.
     private var background: some View {
-        let frame = layout.frame
-        let photo = model.captureFrame.intersection(frame)
-        let local = { (rect: CGRect) in
-            CGRect(x: (rect.minX - frame.minX) * scale, y: (rect.minY - frame.minY) * scale,
-                   width: rect.width * scale, height: rect.height * scale)
-        }
-        return ZStack(alignment: .topLeading) {
-            Rectangle().fill(.black.opacity(CameraMotionTokens.parameterPanelVeilOpacity))
-            Path { path in
-                path.addRect(local(frame))
-                if !photo.isNull { path.addRect(local(photo)) }
-            }
-            .fill(.black, style: FillStyle(eoFill: true))
-        }
-        // Tocar el panel fuera de un control no lo cierra
-        .contentShape(Rectangle())
-        .onTapGesture {}
-        .accessibilityHidden(true)
+        BottomPanelBackground(model: model, frame: layout.frame, scale: scale)
     }
 
     // MARK: - Título
@@ -177,20 +159,19 @@ struct ParameterPanel: View {
         .position(local(center: rect))
     }
 
-    /// Los dos botones redondos de abajo: una marca menos y una más.
-    @ViewBuilder private func stepButtons(_ content: ParameterPanelContent) -> some View {
-        let atStart = content.selectedIndex == 0 && content.isScaleInEffect
-        let atEnd = content.selectedIndex == content.scaleCount - 1 && content.isScaleInEffect
-        roundButton(symbol: "minus", color: .white, shape: Tokens.leadingButton, label: Text("Menos"), identifier: "parameterMinus") {
-            model.stepParameter(option, by: -1)
+    /// Huecos modulares para las funciones propias del parámetro (no son «−» y «+»): cada parámetro declara cero, una o
+    /// dos acciones, y un hueco sin acción no se dibuja.
+    @ViewBuilder private func contextButtons(_ content: ParameterPanelContent) -> some View {
+        let slots = [Tokens.leadingButton, Tokens.trailingButton]
+        ForEach(Array(content.contextActions.prefix(ParameterContextAction.slotCount).enumerated()), id: \.element.id) { index, action in
+            roundButton(symbol: action.symbol, color: action.isOn ? highlight : .white, shape: slots[index],
+                        label: Text(verbatim: action.title), identifier: "parameterAction\(index)") {
+                model.performParameterContextAction(action.id, for: option)
+            }
+            .accessibilityValue(action.isOn ? Text("Activado") : Text("Desactivado"))
+            .disabled(content.isLocked)
+            .opacity(content.isLocked ? CameraMotionTokens.parameterPanelInactiveOpacity : 1)
         }
-        .disabled(content.isLocked || atStart)
-        .opacity(content.isLocked || atStart ? CameraMotionTokens.parameterPanelInactiveOpacity : 1)
-        roundButton(symbol: "plus", color: .white, shape: Tokens.trailingButton, label: Text("Más"), identifier: "parameterPlus") {
-            model.stepParameter(option, by: 1)
-        }
-        .disabled(content.isLocked || atEnd)
-        .opacity(content.isLocked || atEnd ? CameraMotionTokens.parameterPanelInactiveOpacity : 1)
     }
 
     // MARK: - Segmentado
@@ -277,5 +258,32 @@ enum DesignTextMetrics {
             return value
         }()
         return glyphHeight / max(inkPerPoint, 0.01)
+    }
+}
+
+/// Fondo de los paneles que ocupan la barra inferior (parámetro, filtros): negro donde la cámara ya tiene su fondo negro
+/// y velo negro donde la toma entra en el panel. Recoge los toques: tocar el panel fuera de un control no lo cierra.
+struct BottomPanelBackground: View {
+    let model: CameraInteractionModel
+    let frame: CGRect
+    let scale: CGFloat
+
+    var body: some View {
+        let photo = model.captureFrame.intersection(frame)
+        let local = { (rect: CGRect) in
+            CGRect(x: (rect.minX - frame.minX) * scale, y: (rect.minY - frame.minY) * scale,
+                   width: rect.width * scale, height: rect.height * scale)
+        }
+        ZStack(alignment: .topLeading) {
+            Rectangle().fill(.black.opacity(CameraMotionTokens.parameterPanelVeilOpacity))
+            Path { path in
+                path.addRect(local(frame))
+                if !photo.isNull { path.addRect(local(photo)) }
+            }
+            .fill(.black, style: FillStyle(eoFill: true))
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {}
+        .accessibilityHidden(true)
     }
 }

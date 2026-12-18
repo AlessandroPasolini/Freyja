@@ -193,15 +193,26 @@ final class CameraCompositeRenderer {
                                                     space: space)
         output = CompositeKernels.blendLayer(base: output, layer: sheet.grabber.image.transformed(by: slide),
                                              mode: sheet.grabber.mode, opacity: sheet.grabber.opacity * opacity)
-        for (index, option) in sheet.options.enumerated() {
-            let transform = optionPressTransform(center: option.center, amount: state.pressAmount(ofOption: index), space: space)
+        // Hoja desplazada: las opciones se recortan a la ventana de las tres filas, ya movida con la hoja
+        let viewport = space.pixelRect(fromDesign: SettingsSheetLayout.viewport).applying(slide)
+        let optionCount = max(sheet.options.count, (state.optionContents.keys.max() ?? -1) + 1)
+        for index in 0..<optionCount {
+            let option = sheet.options[SettingsSheetLayout.recipeIndex(of: index)]
+            let content = state.optionContents[index]
+            let shift = SettingsSheetLayout.rowShift(of: index) - CGFloat(state.scrollOffset)
+            // Una opción sin receta propia solo existe con el contenido de la app
+            if index >= sheet.options.count, content == nil { continue }
+            let isMoved = abs(shift) > 0.0001
+            let center = CGPoint(x: option.center.x, y: option.center.y + shift)
+            let transform = optionPressTransform(center: center, amount: state.pressAmount(ofOption: index), space: space)
+                .concatenating(CGAffineTransform(translationX: 0, y: -shift * space.pixelsPerPoint))
                 .concatenating(slide)
+            let clip = { (image: CIImage) in isMoved ? image.cropped(to: viewport) : image }
             let on = CGFloat(state.onAmount(ofOption: index))
             let contentOpacity = opacity * (CameraMotionTokens.optionOffOpacity + (1 - CameraMotionTokens.optionOffOpacity) * on)
-            output = CompositeKernels.blendLayer(base: output, layer: option.circle.image.transformed(by: transform),
+            output = CompositeKernels.blendLayer(base: output, layer: clip(option.circle.image.transformed(by: transform)),
                                                  mode: option.circle.mode, opacity: option.circle.opacity * opacity)
             // La app pone sus símbolos y textos con la receta del documento; el estado del documento conserva los del .pxd
-            let content = state.optionContents[index]
             var glyph = content.map { scene.settingsOptionGlyph(option, glyph: $0.glyph, highlighted: false) } ?? option.glyph
             // Encendida, el glifo se funde hacia su variante amarilla, como los iconos de la barra superior
             if let content, content.highlight > 0.0001 {
@@ -210,8 +221,8 @@ final class CameraCompositeRenderer {
                                                        scale: CGFloat(min(content.highlight, 1)))
             }
             let label = content.map { scene.settingsOptionLabel(option, text: $0.label) } ?? option.label
-            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(glyph.transformed(by: transform), by: contentOpacity))
-            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(label.transformed(by: transform), by: contentOpacity))
+            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(glyph.transformed(by: transform)), by: contentOpacity))
+            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(label.transformed(by: transform)), by: contentOpacity))
         }
         return output
     }

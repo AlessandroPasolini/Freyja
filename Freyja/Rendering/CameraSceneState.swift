@@ -58,6 +58,9 @@ nonisolated struct SettingsSheetState: Sendable {
     /// Glifo y nombre que la app dibuja en lugar de los del documento, por índice de opción. Vacío en el estado del
     /// documento, que conserva los glifos y el «LIVE» del .pxd.
     var optionContents: [Int: SettingsOptionContent] = [:]
+    /// Desplazamiento vertical de las opciones en puntos de diseño (0 = las tres filas del documento). Las opciones que
+    /// pasan de la novena repiten la receta de su columna filas más abajo (`SettingsSheetLayout`).
+    var scrollOffset = 0.0
 
     static let hidden = SettingsSheetState(presentation: 1, opacity: 1, optionPressAmounts: [:], optionOnAmounts: [:], growth: 0)
     /// El estado que representa CámaraMenú.pxd: abierta, en reposo y con todas las opciones encendidas.
@@ -80,6 +83,9 @@ nonisolated struct SettingsOptionContent: Sendable, Equatable {
 
 protocol CameraSceneStateProvider: AnyObject {
     func sceneState(at time: TimeInterval) -> CameraSceneState
+    /// Si algún panel muestra el histograma: solo entonces se mide.
+    var wantsHistogram: Bool { get }
+    func histogramSampled(_ histogram: Histogram)
 }
 
 /// La escala del zoom: zoom actual (gira la escala bajo el puntero) y lentes del teléfono.

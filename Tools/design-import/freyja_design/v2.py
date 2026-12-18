@@ -28,10 +28,14 @@ WEIGHTS = {'Regular': 'regular', 'Medium': 'medium', 'Semibold': 'semibold', 'Bo
 #   stroke → marco y color de una línea sin relleno
 #   text   → caja, tamaño, peso, color y alineación
 #   ticks  → hijos de un grupo: posiciones x, y, alto y color del trazo
+#   runs   → tamaños y grises de cada tramo de estilo de un texto (título, subtítulo, lista…), en orden
+#   bloom  → radio e intensidad del efecto «Bloom» de una capa o grupo
 #   circles → hijos de varios grupos («Botón»): marcos de los círculos ordenados por filas
 DOCUMENTS: dict[str, tuple[str, list[tuple]]] = {
     'noCamera': ('NoCamera.pxd', [
         ('title', 2, 'Freyja necesita la cámara…', 'text'),
+        ('titleRuns', 2, 'Freyja necesita la cámara…', 'runs'),
+        ('bloom', 1, 'Texto', 'bloom'),
         ('buttonLabel', 4, 'Abrir Ajustes', 'text'),
         ('button', 5, 'Rectángulo', 'shape'),
     ]),
@@ -98,6 +102,15 @@ DOCUMENTS: dict[str, tuple[str, list[tuple]]] = {
 }
 
 
+CONTINUOUS_CORNER_EXTENT = 1.52866
+
+
+def _is_continuous(commands) -> bool:
+    """Esquina continua (superelipse de iOS): tres curvas seguidas por esquina antes del primer tramo recto."""
+    kinds = [c[0] for c in commands[:5]]
+    return kinds == ['M', 'C', 'C', 'C', 'L']
+
+
 class DesignV2Builder:
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -160,6 +173,9 @@ class _DocumentReader:
         if not curves:
             return 0.0
         start = commands[0]
+        if _is_continuous(commands):
+            # La esquina continua ocupa 1,52866 veces su radio nominal (la de iOS)
+            return abs(start[2] - commands[3][-1]) / CONTINUOUS_CORNER_EXTENT
         return abs(curves[0][-2] - start[1])
 
     def shape(self, layer):
@@ -169,7 +185,8 @@ class _DocumentReader:
         radius = self._corner_radius(commands)
         # Un círculo o una cápsula: el radio es medio lado corto
         radius = min(radius, min(frame[2], frame[3]) / 2)
-        return {'frame': self._scaled(frame), 'cornerRadius': round(radius * self.k, 4), 'rgba': rgba,
+        return {'frame': self._scaled(frame), 'cornerRadius': round(radius * self.k, 4), 'continuous': _is_continuous(commands),
+                'rgba': rgba,
                 'opacity': round(layer.props['opct-nrm'] * fill_opacity, 6)}
 
     def glyph(self, layer):
@@ -198,6 +215,27 @@ class _DocumentReader:
             circle = next(child for child in group.children if child.name == 'Círculo copia 5')
             frames.append(self.shape(circle)['frame'])
         return sorted(frames, key=lambda f: (round(f[1] / 10), f[0]))
+
+    def _text_objects(self, layer):
+        raw = layer.props['text-stringData']
+        container = json.loads(raw.decode() if isinstance(raw, bytes) else raw)['versionSpecifiContainer']
+        return plistlib.loads(base64.b64decode(container['stringNSCodingData']))['$objects']
+
+    def runs(self, layer):
+        objects = self._text_objects(layer)
+        styles = [json.loads(o)[1] for o in objects if isinstance(o, bytes) and o.startswith(b'[1,{')]
+        colors = [[float(v) for v in o['NSComponents'].split()] for o in objects if isinstance(o, dict) and 'NSComponents' in o]
+        # Un tramo sin color propio hereda el del anterior
+        grays = [round(colors[min(i, len(colors) - 1)][0], 6) for i in range(len(styles))]
+        return {'runSizes': [round(st['s'] / TEXT_BACKING_SCALE * self.k, 4) for st in styles], 'runGrays': grays}
+
+    def bloom(self, layer):
+        effect = next((e for e in layer.props.get('effects', []) if e.get('type') == 'PTBloom' and e.get('enabled')), None)
+        if effect is None:
+            raise SystemExit(f'La capa {layer.id} de {self.filename} ya no tiene «Bloom». Revisa freyja_design/v2.py.')
+        # El radio está en píxeles a 2×
+        return {'bloomRadius': round(effect['params']['inputRadius'] / TEXT_BACKING_SCALE * self.k, 4),
+                'intensity': round(effect['params']['inputIntensity'], 6)}
 
     def text(self, layer):
         p = layer.props
@@ -253,6 +291,12 @@ def _rgba(rgba) -> str:
 def _token_swift(value) -> str:
     if isinstance(value, list):
         return '[\n' + ',\n'.join(f'            {_rect(frame)}' for frame in value) + ',\n        ]'
+    if 'runSizes' in value:
+        sizes = ', '.join(_number(v) for v in value['runSizes'])
+        grays = ', '.join(_number(v) for v in value['runGrays'])
+        return f'DesignV2TextRuns(sizes: [{sizes}], grays: [{grays}])'
+    if 'bloomRadius' in value:
+        return f'DesignV2Bloom(radius: {_number(value["bloomRadius"])}, intensity: {_number(value["intensity"])})'
     if 'centersX' in value:
         xs = ', '.join(_number(x) for x in value['centersX'])
         stroke = value['stroke']
@@ -263,6 +307,7 @@ def _token_swift(value) -> str:
                 f'gray: {_number(value["gray"])}, opacity: {_number(value["opacity"])})')
     if 'cornerRadius' in value:
         return (f'DesignV2Shape(frame: {_rect(value["frame"])}, cornerRadius: {_number(value["cornerRadius"])}, '
+                f'isContinuous: {"true" if value["continuous"] else "false"}, '
                 f'color: {_rgba(value["rgba"])}, opacity: {_number(value["opacity"])})')
     return f'DesignV2Glyph(frame: {_rect(value["frame"])}, color: {_rgba(value["rgba"])}, opacity: {_number(value["opacity"])})'
 
@@ -270,6 +315,10 @@ def _token_swift(value) -> str:
 def _type_name(value) -> str:
     if isinstance(value, list):
         return '[CGRect]'
+    if 'runSizes' in value:
+        return 'DesignV2TextRuns'
+    if 'bloomRadius' in value:
+        return 'DesignV2Bloom'
     if 'centersX' in value:
         return 'DesignV2Ticks'
     if 'size' in value:

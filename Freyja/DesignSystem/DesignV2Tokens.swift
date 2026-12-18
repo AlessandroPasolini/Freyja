@@ -7,6 +7,8 @@ import CoreGraphics
 nonisolated struct DesignV2Shape: Sendable, Equatable {
     let frame: CGRect
     let cornerRadius: CGFloat
+    /// Esquina continua (superelipse), como `RoundedRectangle(style: .continuous)`.
+    let isContinuous: Bool
     let color: RGBA
     let opacity: Double
 }
@@ -42,4 +44,17 @@ nonisolated struct DesignV2Ticks: Sendable, Equatable {
         let steps = zip(centersX, centersX.dropFirst()).map { $1 - $0 }
         return steps.min() ?? (last - first) / CGFloat(centersX.count - 1)
     }
+}
+
+/// Tramos de estilo de un texto con varias partes (título, subtítulo, lista), en el orden del documento: tamaño en
+/// puntos de diseño y gris de cada uno.
+nonisolated struct DesignV2TextRuns: Sendable, Equatable {
+    let sizes: [CGFloat]
+    let grays: [Double]
+}
+
+/// Efecto «Bloom» de Pixelmator: la capa más una copia desenfocada que la aclara. Radio en puntos de diseño.
+nonisolated struct DesignV2Bloom: Sendable, Equatable {
+    let radius: CGFloat
+    let intensity: Double
 }
