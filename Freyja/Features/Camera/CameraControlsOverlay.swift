@@ -71,7 +71,6 @@ struct CameraControlsOverlay: View {
                 controlButton(control)
             }
             if let start = model.recordingStartDate {
-                recordingStopFace
                 recordingTimer(since: start)
             } else {
                 captureModePicker
@@ -87,7 +86,16 @@ struct CameraControlsOverlay: View {
     }
 
     private func controlButton(_ control: CameraControl) -> some View {
-        Button { action(for: control) } label: { hitArea(size: control.hitFrame.size) }
+        Button { action(for: control) } label: {
+            // La cara de detener se dibuja dentro del propio obturador: una capa aparte encima, aunque no recoja toques,
+            // deja el centro del botón sin elemento de accesibilidad y las pruebas de interfaz tocan fuera de él
+            ZStack {
+                if control == .shutter, model.isRecording {
+                    recordingStopFace
+                }
+                hitArea(size: control.hitFrame.size)
+            }
+        }
             .buttonStyle(PressReportingButtonStyle { isPressed in model.setPressed(isPressed, control: control) })
             .accessibilityLabel(accessibilityLabel(for: control))
             .accessibilityValue(accessibilityValue(for: control))
@@ -235,11 +243,9 @@ struct CameraControlsOverlay: View {
         }
         .accessibilityIdentifier("camera.recordingIndicator")
         .position(position(of: background.frame))
-        .transition(.opacity)
     }
 
-    /// Grabando, el botón de grabar pasa a detener: cara negra con un cuadrado rojo, dentro del aro del obturador. No recoge
-    /// toques: el obturador sigue debajo.
+    /// Grabando, el botón de grabar pasa a detener: cara negra con un cuadrado rojo, dentro del aro del obturador.
     private var recordingStopFace: some View {
         let face = DesignV2StyleSheet.Recording.stopRing
         let symbol = DesignV2StyleSheet.Recording.stopSymbol
@@ -252,9 +258,9 @@ struct CameraControlsOverlay: View {
                 .frame(width: symbol.frame.width * scale, height: symbol.frame.height * scale)
                 .offset(x: (symbol.frame.midX - face.frame.midX) * scale, y: (symbol.frame.midY - face.frame.midY) * scale)
         }
-        .allowsHitTesting(false)
+        .offset(x: (face.frame.midX - CameraControl.shutter.hitFrame.midX) * scale,
+                y: (face.frame.midY - CameraControl.shutter.hitFrame.midY) * scale)
         .accessibilityHidden(true)
-        .position(position(of: face.frame))
         .transition(.opacity)
     }
 
