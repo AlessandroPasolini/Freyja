@@ -1,0 +1,33 @@
+{
+ "_comment": "Equivalente medido de la pila del panel de C\u00e1maraMen\u00fa.pxd (luminosidad, overlay, exposici\u00f3n, foco, bloom, light leak \u00abNebula\u00bb desaturado y velos): gris = desplazamiento + ganancia \u00b7 luminancia del fondo, con ambos campos bilineales sobre una rejilla que cubre el panel. Se ajusta con calibrate.py sheet --write.",
+ "columns": 3,
+ "rows": 4,
+ "offset": [
+  0.143273,
+  0.158624,
+  0.143793,
+  0.115679,
+  0.112107,
+  0.12423,
+  0.059023,
+  0.063668,
+  0.069405,
+  0.067156,
+  0.068369,
+  0.064099
+ ],
+ "gain": [
+  0.038855,
+  0.022207,
+  0.040777,
+  0.042814,
+  0.050049,
+  0.035287,
+  0.052758,
+  0.0737,
+  0.060012,
+  0.05546,
+  0.038295,
+  0.047019
+ ]
+}

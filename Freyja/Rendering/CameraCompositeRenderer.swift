@@ -1,0 +1,405 @@
+import CoreImage
+import Foundation
+import Metal
+
+/// Recompone el documento de Pixelmator en cada fotograma sobre cualquier fondo (cámara o foto) y aplica el estado de interacción.
+/// El orden de las capas es el del documento, de abajo arriba; ver ARQUITECTURA.md («Un fotograma»).
+final class CameraCompositeRenderer {
+    let context: CIContext
+    private var preparedScene: PreparedScene?
+    /// Miniatura horneada de la última foto recibida, por identificador; se descarta si cambia el tamaño del lienzo.
+    private var galleryThumbnailCache: (identifier: String, image: CIImage)?
+
+    init(device: MTLDevice) {
+        context = CIContext(mtlDevice: device, options: [
+            // Pixelmator compone y aplica efectos sobre sRGB codificado; extendido para admitir valores > 1 tras la exposición
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!,
+            .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
+            .name: "CameraComposite",
+        ])
+    }
+
+    /// `galleryPhoto`: la última foto de la fototeca; sin ella, el botón de la galería queda solo con su cristal.
+    func compose(backgroundPlacedOnCanvas placedBackground: CIImage, space: DesignSpace, state: CameraSceneState,
+                 galleryPhoto: GalleryPhoto? = nil) -> CIImage {
+        let scene = scene(for: space)
+        // El filtro elegido cambia la imagen de la cámara antes que nada: el cristal esmerilado desenfoca ya la imagen filtrada
+        let background = state.previewFilter.coreImageName.map { placedBackground.applyingFilter($0) } ?? placedBackground
+        // Con otra proporción las barras se ajustan a la toma; con la del documento se usan las formas del .pxd
+        let customFrame = state.captureFrame.flatMap { frame in
+            Self.isDocumentFrame(frame) ? nil : frame
+        }
+        let galleryThumbnail = galleryPhoto.map { galleryThumbnail(for: $0, scene: scene) }
+        let sheet = CameraStyleSheet.self
+        let canvas = space.pixelExtent
+        let scale = space.pixelsPerPoint
+        let dial = DialFrame(state: state, scene: scene)
+
+        // 1. Cristal esmerilado de barras y cúpula
+        var opaqueKeep = scene.barsOpaqueKeep
+        var clipKeep = scene.barsClipKeep
+        if let customFrame {
+            (opaqueKeep, clipKeep) = scene.barKeeps(for: customFrame)
+        }
+        if state.isDialVisible {
+            opaqueKeep = CompositeKernels.multiplyByInverseCoverage(opaqueKeep, coverage: dial.place(scene.rasterizer.coverage(.lensDialDome)), scale: 1)
+            clipKeep = CompositeKernels.multiplyByInverseCoverage(clipKeep, coverage: dial.place(scene.rasterizer.coverage(.lensDialDomeClip)),
+                                                                  scale: scene.domeClipAlpha)
+        }
+        let exposureFactor = CGFloat(pow(2.0, Double(sheet.frostedPanels.sourceExposureEV)))
+        let frosted = CompositeKernels.scalePremultiplied(
+            background.applyingGaussianBlur(sigma: Double(sheet.frostedPanels.sourceSigma * scale)).cropped(to: canvas),
+            red: exposureFactor, green: exposureFactor, blue: exposureFactor, alpha: 1)
+        var output = CompositeKernels.frostedComposite(background: background.cropped(to: canvas), frosted: frosted,
+                                                       opaqueKeep: opaqueKeep, clipKeep: clipKeep, extent: canvas)
+
+        // 2. Luz de la cúpula: desenfoque completo + exposición + foco, que se desplaza con el selector
+        if state.isDialVisible {
+            let light = sheet.lensDialLight
+            let mask = dial.place(scene.rasterizer.coverage(light.mask))
+            let blurred = output.applyingGaussianBlur(sigma: Double(light.sigma * scale)).cropped(to: mask.extent)
+            output = CompositeKernels.domeLight(base: output, blurred: blurred, mask: mask, exposureEV: light.exposureEV,
+                                                spotlight: light.spotlight.offsetBy(designY: dial.offsetPoints), space: space)
+        }
+
+        // 3. Velos degradados
+        for scrim in sheet.scrims {
+            let documentBounds = CameraShapes[scrim.mask].bounds
+            guard let customFrame else {
+                output = CompositeKernels.scrimDarken(output, coverage: scene.rasterizer.coverage(scrim.mask), recipe: scrim,
+                                                      bounds: documentBounds, space: space)
+                continue
+            }
+            // El velo sigue a su barra: se estira o encoge a lo alto hasta el borde de la toma; sin barra, no hay velo
+            let bar = Self.bar(replacing: documentBounds, around: customFrame, canvas: sheet.canvasSize)
+            guard bar.height > 0.5 else { continue }
+            let from = space.pixelRect(fromDesign: documentBounds), to = space.pixelRect(fromDesign: bar)
+            let fit = CGAffineTransform(translationX: -from.minX, y: -from.minY)
+                .concatenating(CGAffineTransform(scaleX: to.width / from.width, y: to.height / from.height))
+                .concatenating(CGAffineTransform(translationX: to.minX, y: to.minY))
+            output = CompositeKernels.scrimDarken(output, coverage: scene.rasterizer.coverage(scrim.mask).transformed(by: fit),
+                                                  recipe: scrim, bounds: bar, space: space)
+        }
+
+        // 4. Obturador
+        let beforeShutter = output
+        let shutterPress = pressTransform(.shutter, state: state, space: space)
+        output = CompositeKernels.sourceOver(base: output, layer: scene.shutterStack.transformed(by: shutterPress.transform))
+        let clipCoverage = scene.rasterizer.coverage(sheet.shutter.clippedEffects.clipShape).transformed(by: shutterPress.transform)
+        let processed = scene.factory.apply(sheet.shutter.clippedEffects.effects, to: output).cropped(to: clipCoverage.extent)
+        output = CompositeKernels.mixByCoverage(below: output, above: processed, coverage: clipCoverage)
+        output = CompositeKernels.blendLayer(base: output, layer: scene.shutterVeil.image.transformed(by: shutterPress.transform),
+                                             mode: scene.shutterVeil.mode, opacity: scene.shutterVeil.opacity)
+
+        // 5. Controles de cristal y miniatura de galería
+        for control in scene.glassControls {
+            let press = pressTransform(control.owner, state: state, space: space)
+            for layer in control.layers {
+                output = CompositeKernels.blendLayer(base: output, layer: layer.image.transformed(by: press.transform),
+                                                     mode: layer.mode, opacity: layer.opacity * press.opacity)
+            }
+            if control.name == .gallery, let thumbnail = galleryThumbnail {
+                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(thumbnail.transformed(by: press.transform), by: press.opacity))
+            }
+        }
+
+        // 6. Iconos con su halo o sombra: encendidos en amarillo (o rojo), oscurecidos al pulsar y girados según la orientación
+        // del teléfono. La app dibuja sus propios símbolos con la receta del documento; el estado del documento, los del .pxd
+        let iconRotation = CGFloat(-state.iconRotationDegrees * .pi / 180)  // horario en diseño (y hacia abajo) = negativo en Core Image
+        for icon in scene.icons {
+            let press = pressTransform(icon.owner, state: state, space: space)
+            let symbol = state.iconSymbols[icon.owner]
+            var image = symbol.map { scene.appIcon(icon, symbol: $0, color: nil) } ?? icon.image
+            let active = CGFloat(min(max(state.activeAmount(of: icon.owner), 0), 1))
+            // Los iconos que la app dibuja con su propio símbolo pueden encenderse aunque el documento no tenga variante
+            // amarilla (el de ajustes de captura hace de pausa al grabar). En el estado del documento `active` es 0
+            if icon.activeImage != nil || symbol != nil, active > 0.0001 {
+                let color = state.tint(of: icon.owner) == .warning ? CameraMotionTokens.warningIconColor : CameraMotionTokens.activeIconColor
+                let activeImage = symbol.map { scene.appIcon(icon, symbol: $0, color: color) } ?? icon.activeImage
+                if let activeImage {
+                    image = CompositeKernels.mixByCoverage(below: image, above: activeImage, coverage: CIImage(color: .white), scale: active)
+                }
+            }
+            image = CompositeKernels.darken(image, by: press.darkening)
+            let rotation = abs(iconRotation) > 0.0001
+                ? CGAffineTransform(translationX: -icon.pivot.x, y: -icon.pivot.y)
+                    .concatenating(CGAffineTransform(rotationAngle: iconRotation))
+                    .concatenating(CGAffineTransform(translationX: icon.pivot.x, y: icon.pivot.y))
+                : .identity
+            let enabled = state.disabledIcons.contains(icon.owner) ? CameraMotionTokens.disabledIconOpacity : 1
+            let opacity = press.opacity * enabled * CGFloat(min(max(state.iconOpacity, 0), 1))
+            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(
+                image.transformed(by: press.transform.concatenating(rotation)), by: opacity))
+        }
+
+        // 7. Light leak del obturador (equivalente medido del preset LightLeakRigel)
+        output = CompositeKernels.multiplyByTintMasked(output, tint: scene.leakTint.transformed(by: shutterPress.transform),
+                                                       mask: scene.rasterizer.coverage(sheet.shutter.lightLeak.mask).transformed(by: shutterPress.transform))
+        // Pulsado, el obturador entero (pila, efectos y light leak) se oscurece dentro de su aro, sin cambiar de tamaño
+        if shutterPress.darkening > 0.0001 {
+            let rim = scene.rasterizer.coverage(.shutterRim).transformed(by: shutterPress.transform)
+            output = CompositeKernels.mixByCoverage(below: output, above: CompositeKernels.darken(output.cropped(to: rim.extent), by: shutterPress.darkening),
+                                                    coverage: rim)
+        }
+        // En modo vídeo el obturador pasa a ser el botón de grabar (grabar.pxd), con un fundido y oscurecido igual al pulsarlo
+        let record = CGFloat(min(max(state.recordButtonAmount, 0), 1))
+        if record > 0.0001, let button = scene.recordButton {
+            let region = button.extent
+            let recordOutput = CompositeKernels.sourceOver(base: beforeShutter.cropped(to: region),
+                                                           layer: CompositeKernels.darken(button, by: shutterPress.darkening))
+            output = CompositeKernels.mixByCoverage(below: output, above: recordOutput, coverage: CIImage(color: .white).cropped(to: region),
+                                                    scale: record)
+        }
+
+        // 8. Marcas y textos del selector, girados sobre su pista y recortados por la cúpula
+        // (con la escala del zoom en lugar de las marcas del documento cuando la app la pasa)
+        if state.isDialVisible {
+            if let zoomDial = state.zoomDial {
+                output = composeZoomDial(zoomDial, over: output, scene: scene, dial: dial)
+            } else {
+                output = composeDialElements(over: output, scene: scene, dial: dial, state: state)
+            }
+        }
+
+        // 9. Hoja de ajustes (CámaraMenú.pxd), por encima de toda la pantalla
+        if state.settingsSheet.isVisible {
+            output = composeSettingsSheet(over: output, space: space, state: state.settingsSheet)
+        }
+        return output.cropped(to: canvas)
+    }
+
+    /// Solo la hoja de ajustes sobre una base ya compuesta. La prueba de fidelidad la usa sobre la foto aplanada de CámaraMenú.pxd.
+    func composeSettingsSheet(over base: CIImage, space: DesignSpace, state: SettingsSheetState) -> CIImage {
+        let scene = scene(for: space)
+        let sheet = scene.settingsSheet
+        let recipe = SettingsSheetStyleSheet.self
+        let offsetPoints = (1 - state.presentation) * Double(CameraMotionTokens.sheetTravel)
+        // Hacia abajo en diseño es hacia abajo en Core Image (y hacia arriba): traslación negativa
+        let growth = CGFloat(min(max(state.growth, 0), 1))
+        let growthScale = CameraMotionTokens.sheetInitialScale + (1 - CameraMotionTokens.sheetInitialScale) * growth
+        let anchor = space.pixelPoint(fromDesign: CameraMotionTokens.sheetGrowthAnchor)
+        // Primero el arrastre y después la escala desde la píldora Foto/Vídeo: al recogerse tras un arrastre vuelve igual a ella
+        let slide = CGAffineTransform(translationX: 0, y: -offsetPoints * space.pixelsPerPoint)
+            .concatenating(CGAffineTransform(translationX: -anchor.x, y: -anchor.y))
+            .concatenating(CGAffineTransform(scaleX: growthScale, y: growthScale))
+            .concatenating(CGAffineTransform(translationX: anchor.x, y: anchor.y))
+        let growthOpacity = CGFloat(min(Double(growth) / CameraMotionTokens.sheetGrowthFadeFraction, 1))
+        let opacity = CGFloat(min(max(state.opacity, 0), 1)) * growthOpacity
+
+        var output = CompositeKernels.settingsPanel(base, coverage: sheet.panelCoverage.transformed(by: slide), opacity: opacity,
+                                                    recipe: recipe.panel,
+                                                    placement: SettingsPanelPlacement(anchor: CameraMotionTokens.sheetGrowthAnchor,
+                                                                                      scale: growthScale, offsetY: offsetPoints),
+                                                    space: space)
+        output = CompositeKernels.blendLayer(base: output, layer: sheet.grabber.image.transformed(by: slide),
+                                             mode: sheet.grabber.mode, opacity: sheet.grabber.opacity * opacity)
+        for (index, option) in sheet.options.enumerated() {
+            let transform = optionPressTransform(center: option.center, amount: state.pressAmount(ofOption: index), space: space)
+                .concatenating(slide)
+            let on = CGFloat(state.onAmount(ofOption: index))
+            let contentOpacity = opacity * (CameraMotionTokens.optionOffOpacity + (1 - CameraMotionTokens.optionOffOpacity) * on)
+            output = CompositeKernels.blendLayer(base: output, layer: option.circle.image.transformed(by: transform),
+                                                 mode: option.circle.mode, opacity: option.circle.opacity * opacity)
+            // La app pone sus símbolos y textos con la receta del documento; el estado del documento conserva los del .pxd
+            let content = state.optionContents[index]
+            var glyph = content.map { scene.settingsOptionGlyph(option, glyph: $0.glyph, highlighted: false) } ?? option.glyph
+            // Encendida, el glifo se funde hacia su variante amarilla, como los iconos de la barra superior
+            if let content, content.highlight > 0.0001 {
+                let highlighted = scene.settingsOptionGlyph(option, glyph: content.glyph, highlighted: true)
+                glyph = CompositeKernels.mixByCoverage(below: glyph, above: highlighted, coverage: CIImage(color: .white),
+                                                       scale: CGFloat(min(content.highlight, 1)))
+            }
+            let label = content.map { scene.settingsOptionLabel(option, text: $0.label) } ?? option.label
+            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(glyph.transformed(by: transform), by: contentOpacity))
+            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(label.transformed(by: transform), by: contentOpacity))
+        }
+        return output
+    }
+
+    /// La toma de la proporción por omisión coincide con el hueco del documento: se dibujan las formas del .pxd.
+    private static func isDocumentFrame(_ frame: CGRect) -> Bool {
+        let document = CaptureFrameGeometry.documentFrame
+        return abs(frame.minX - document.minX) < 0.01 && abs(frame.minY - document.minY) < 0.01
+            && abs(frame.maxX - document.maxX) < 0.01 && abs(frame.maxY - document.maxY) < 0.01
+    }
+
+    /// La barra que sustituye a la del documento (arriba o abajo) con otra toma: del borde del lienzo al de la toma.
+    private static func bar(replacing documentBar: CGRect, around frame: CGRect, canvas: CGSize) -> CGRect {
+        if documentBar.midY < CaptureFrameGeometry.documentFrame.midY {
+            return CGRect(x: documentBar.minX, y: 0, width: documentBar.width, height: max(frame.minY, 0))
+        }
+        return CGRect(x: documentBar.minX, y: frame.maxY, width: documentBar.width, height: max(canvas.height - frame.maxY, 0))
+    }
+
+    private func optionPressTransform(center designCenter: CGPoint, amount: Double, space: DesignSpace) -> CGAffineTransform {
+        guard abs(amount) > 0.0001 else { return .identity }
+        let factor = 1 - (1 - CameraMotionTokens.optionPress.scale) * CGFloat(amount)
+        let center = space.pixelPoint(fromDesign: designCenter)
+        return CGAffineTransform(translationX: -center.x, y: -center.y)
+            .concatenating(CGAffineTransform(scaleX: factor, y: factor))
+            .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+    }
+
+    private func composeDialElements(over base: CIImage, scene: PreparedScene, dial: DialFrame, state: CameraSceneState) -> CIImage {
+        let track = CameraStyleSheet.lensDialTrack
+        let domeCoverage = dial.place(scene.rasterizer.coverage(.lensDialDomeClip), applyingOpacity: false)
+        var output = base
+        for placement in LensDialGeometry.placements(rotationDegrees: state.dialRotationDegrees, track: track,
+                                                     fadeStartDegrees: CameraMotionTokens.dialFadeStartDegrees,
+                                                     fadeEndDegrees: CameraMotionTokens.dialFadeEndDegrees) {
+            let isTick = placement.kind == .tick
+            let image = isTick ? scene.dialTick : scene.dialLabel
+            let rest = scene.space.pixelPoint(fromDesign: isTick ? track.tick.restCenter : track.label.restCenter)
+            let target = scene.space.pixelPoint(fromDesign: placement.center)
+            let placed = image.transformed(by: CGAffineTransform(translationX: -rest.x, y: -rest.y)
+                .concatenating(CGAffineTransform(rotationAngle: placement.orientationDegrees * .pi / 180))
+                .concatenating(CGAffineTransform(translationX: target.x, y: target.y))
+                .concatenating(dial.transform))
+            let faded = CompositeKernels.scaleOpacity(placed, by: placement.visibility * state.dialOpacity)
+            let clipped = CompositeKernels.maskByCoverage(faded, coverage: domeCoverage).cropped(to: scene.dialVisibleRect)
+            output = CompositeKernels.sourceOver(base: output, layer: clipped)
+        }
+        return output
+    }
+
+    /// Escala del zoom sobre la cúpula: marcas cortas y largas (las de las lentes) con el estilo de la marca del
+    /// documento, el factor de cada lente a lo largo del radio, la marca fija del centro y la lectura actual en amarillo
+    /// (diseño v2, MainZoom). La escala gira bajo la marca del centro según el zoom.
+    private func composeZoomDial(_ zoomDial: ZoomDialState, over base: CIImage, scene: PreparedScene, dial: DialFrame) -> CIImage {
+        let track = CameraStyleSheet.lensDialTrack
+        let space = scene.space
+        let domeCoverage = dial.place(scene.rasterizer.coverage(.lensDialDomeClip), applyingOpacity: false)
+        let tickBounds = CameraShapes[.lensTickCenter].bounds
+        let labelBounds = CameraShapes[.lensLabelCenter].bounds
+        let tickRest = space.pixelPoint(fromDesign: track.tick.restCenter)
+        // Extremo exterior de la marca: las cortas se acortan hacia dentro desde él
+        let tickOuterY = space.pixelPoint(fromDesign: CGPoint(x: tickBounds.midX, y: tickBounds.minY)).y
+        let labelOutward = labelBounds.height / 2
+        var output = base
+
+        func visibility(atDegrees angle: Double) -> Double {
+            1 - Smoothstep.unit((abs(angle) - CameraMotionTokens.dialFadeStartDegrees)
+                / (CameraMotionTokens.dialFadeEndDegrees - CameraMotionTokens.dialFadeStartDegrees))
+        }
+        func draw(_ image: CIImage, transform: CGAffineTransform, opacity: Double) {
+            let placed = image.transformed(by: transform.concatenating(dial.transform))
+            let faded = CompositeKernels.scaleOpacity(placed, by: CGFloat(opacity) * dial.opacity)
+            let clipped = CompositeKernels.maskByCoverage(faded, coverage: domeCoverage).cropped(to: scene.dialVisibleRect)
+            output = CompositeKernels.sourceOver(base: output, layer: clipped)
+        }
+        /// Un texto radial que empieza `inset` puntos hacia dentro del extremo exterior de la zona de textos.
+        func drawText(_ text: (image: CIImage, length: CGFloat), atDegrees angle: Double, inset: CGFloat, opacity: Double) {
+            let radians = angle * .pi / 180
+            let labelCenter = LensDialGeometry.center(of: .label, atDegrees: angle, track: track)
+            let distance = labelOutward - inset
+            let start = CGPoint(x: labelCenter.x - distance * sin(radians), y: labelCenter.y - distance * cos(radians))
+            let target = space.pixelPoint(fromDesign: start)
+            draw(text.image, transform: CGAffineTransform(rotationAngle: radians)
+                .concatenating(CGAffineTransform(translationX: target.x, y: target.y)), opacity: opacity)
+        }
+
+        let capHeight = labelBounds.width
+        let focalCapHeight = capHeight * CameraMotionTokens.zoomDialFocalTextScale
+        let gap = CameraMotionTokens.zoomDialTextGap
+        let layout = zoomDial.layout
+
+        for mark in ZoomDialScale.marks(for: layout) {
+            let angle = ZoomDialScale.angle(ofZoom: mark.zoom, currentZoom: zoomDial.zoom)
+            let fade = visibility(atDegrees: angle)
+            guard fade > 0.001 else { continue }
+            let isLens = mark.kind == .lens
+            let length = isLens ? 1 : CameraMotionTokens.zoomDialMinorTickLength
+            let target = space.pixelPoint(fromDesign: LensDialGeometry.center(of: .tick, atDegrees: angle, track: track))
+            // Acortar a lo largo del radio con el extremo exterior fijo y girar con la escala
+            let transform = CGAffineTransform(translationX: -tickRest.x, y: -tickOuterY)
+                .concatenating(CGAffineTransform(scaleX: 1, y: length))
+                .concatenating(CGAffineTransform(translationX: 0, y: tickOuterY - tickRest.y))
+                .concatenating(CGAffineTransform(rotationAngle: angle * .pi / 180))
+                .concatenating(CGAffineTransform(translationX: target.x, y: target.y))
+            draw(scene.dialTick, transform: transform, opacity: fade * (isLens ? 1 : CameraMotionTokens.zoomDialMinorTickOpacity))
+        }
+
+        // Marca fija del centro, en amarillo y entera, por encima de la marca de la escala que pase por debajo
+        let centerTarget = space.pixelPoint(fromDesign: LensDialGeometry.center(of: .tick, atDegrees: 0, track: track))
+        draw(scene.dialCenterTick, transform: CGAffineTransform(translationX: centerTarget.x - tickRest.x, y: centerTarget.y - tickRest.y),
+             opacity: 1)
+
+        // Factores de las lentes y del zoom máximo, con su «×» como en el diseño v2; se apartan del centro para dejar sitio
+        // a la lectura actual
+        var labelled = layout.stops.map(\.zoom)
+        if !labelled.contains(where: { abs($0 - layout.maximumZoom) < 0.001 }) { labelled.append(layout.maximumZoom) }
+        let clear = CameraMotionTokens.zoomDialCenterClearDegrees
+        for zoom in labelled {
+            let angle = ZoomDialScale.angle(ofZoom: zoom, currentZoom: zoomDial.zoom)
+            let fade = visibility(atDegrees: angle) * Smoothstep.unit((abs(angle) - clear / 2) / (clear / 2))
+            guard fade > 0.001 else { continue }
+            let factor = scene.zoomDialText(ZoomDialScale.factorText(zoom, showsTimes: true), capHeight: capHeight, highlighted: false)
+            drawText(factor, atDegrees: angle, inset: 0, opacity: fade)
+        }
+
+        // Lectura actual en amarillo bajo la marca del centro: el factor y, más pequeña y tenue, la focal
+        let current = scene.zoomDialText(ZoomDialScale.factorText(zoomDial.zoom, showsTimes: true), capHeight: capHeight, highlighted: true)
+        drawText(current, atDegrees: 0, inset: 0, opacity: 1)
+        let currentFocal = scene.zoomDialText(ZoomDialScale.dialFocalText(layout.focalLength(atZoom: zoomDial.zoom)),
+                                              capHeight: focalCapHeight, highlighted: true)
+        drawText(currentFocal, atDegrees: 0, inset: current.length + gap, opacity: DesignV2StyleSheet.Zoom.currentFocalLabel.opacity)
+        return output
+    }
+
+    private struct PressTransform {
+        let transform: CGAffineTransform
+        let opacity: CGFloat
+        /// Fracción de luminosidad que se quita, ya multiplicada por la pulsación.
+        let darkening: CGFloat
+    }
+
+    private func pressTransform(_ control: CameraControl, state: CameraSceneState, space: DesignSpace) -> PressTransform {
+        let amount = CGFloat(state.pressAmount(of: control))
+        guard abs(amount) > 0.0001 else { return PressTransform(transform: .identity, opacity: 1, darkening: 0) }
+        let feedback = control.pressFeedback
+        let factor = 1 - (1 - feedback.scale) * amount
+        let center = space.pixelPoint(fromDesign: CGPoint(x: control.visualFrame.midX, y: control.visualFrame.midY))
+        let transform = CGAffineTransform(translationX: -center.x, y: -center.y)
+            .concatenating(CGAffineTransform(scaleX: factor, y: factor))
+            .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+        // El rebote al soltar lleva la pulsación un poco por debajo de 0: no debe aclarar
+        return PressTransform(transform: transform, opacity: min(max(1 - (1 - feedback.opacity) * amount, 0), 1),
+                              darkening: min(max(feedback.darkening * amount, 0), 1))
+    }
+
+    /// Desplazamiento vertical y opacidad del selector durante su entrada y salida.
+    private struct DialFrame {
+        let offsetPoints: Double
+        let transform: CGAffineTransform
+        let opacity: CGFloat
+        let visibleRect: CGRect
+
+        init(state: CameraSceneState, scene: PreparedScene) {
+            offsetPoints = (1 - state.dialPresentation) * Double(CameraMotionTokens.dialTravel)
+            // Hacia abajo en diseño es hacia abajo en Core Image (y hacia arriba): traslación negativa
+            transform = CGAffineTransform(translationX: 0, y: -offsetPoints * scene.space.pixelsPerPoint)
+            opacity = CGFloat(state.dialOpacity)
+            visibleRect = scene.dialVisibleRect
+        }
+
+        func place(_ coverage: CIImage, applyingOpacity: Bool = true) -> CIImage {
+            let moved = coverage.transformed(by: transform).cropped(to: visibleRect)
+            return applyingOpacity ? CompositeKernels.scaleOpacity(moved, by: opacity) : moved
+        }
+    }
+
+    private func scene(for space: DesignSpace) -> PreparedScene {
+        if let preparedScene, preparedScene.space == space { return preparedScene }
+        let scene = PreparedScene(space: space, context: context)
+        preparedScene = scene
+        galleryThumbnailCache = nil
+        return scene
+    }
+
+    private func galleryThumbnail(for photo: GalleryPhoto, scene: PreparedScene) -> CIImage {
+        if let galleryThumbnailCache, galleryThumbnailCache.identifier == photo.identifier { return galleryThumbnailCache.image }
+        let image = scene.galleryThumbnail(from: photo.image)
+        galleryThumbnailCache = (photo.identifier, image)
+        return image
+    }
+}

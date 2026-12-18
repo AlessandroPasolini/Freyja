@@ -1,0 +1,98 @@
+{
+  "_comment": "Lista de accesos entre módulos de Freyja. Cada carpeta solo importa los frameworks listados y solo nombra tipos de los módulos de `uses`. Para añadir una dependencia, documenta su finalidad en `reasons` y amplía la lista. Comprobación: python3 Tools/check_boundaries.py",
+  "modules": {
+    "Freyja/App": {
+      "frameworks": [
+        "SwiftUI"
+      ],
+      "uses": [
+        "Freyja/Features/Camera",
+        "Freyja/Capture"
+      ],
+      "reasons": {
+        "Freyja/Capture": "elegir con el argumento de lanzamiento si se usan la cámara y la fototeca"
+      }
+    },
+    "Freyja/Features/Camera": {
+      "frameworks": [
+        "Foundation",
+        "Observation",
+        "QuartzCore",
+        "SwiftUI",
+        "UIKit"
+      ],
+      "uses": [
+        "Freyja/DesignSystem",
+        "Freyja/Motion",
+        "Freyja/Rendering",
+        "Freyja/Capture"
+      ],
+      "reasons": {
+        "Freyja/Rendering": "MetalCompositeView y el protocolo CameraSceneStateProvider",
+        "Freyja/Capture": "fuentes de fondo de la pantalla y captura de fotos y vídeo",
+        "UIKit": "orientación física del teléfono (UIDevice) para girar los iconos con la interfaz fija en vertical"
+      }
+    },
+    "Freyja/Rendering": {
+      "frameworks": [
+        "CoreGraphics",
+        "CoreImage",
+        "CoreText",
+        "Foundation",
+        "Metal",
+        "MetalKit",
+        "QuartzCore",
+        "SwiftUI",
+        "UIKit",
+        "simd"
+      ],
+      "uses": [
+        "Freyja/DesignSystem",
+        "Freyja/Capture"
+      ],
+      "reasons": {
+        "Freyja/Capture": "los protocolos BackgroundSource y GalleryPhotoSource que consume la vista Metal",
+        "CoreText": "contornos del texto de la hoja de ajustes con la fuente del sistema"
+      }
+    },
+    "Freyja/Capture": {
+      "frameworks": [
+        "AVFoundation",
+        "CoreImage",
+        "CoreLocation",
+        "Foundation",
+        "ImageIO",
+        "Photos",
+        "UIKit"
+      ],
+      "uses": [
+        "Freyja/DesignSystem"
+      ],
+      "reasons": {
+        "Freyja/DesignSystem": "DesignSpace para colocar el fotograma en el lienzo; las opciones de la barra superior (flash, filtro, proporción) y la geometría del recorte de la toma",
+        "Photos": "guardar en la fototeca las fotos y los vídeos, y leer el elemento más reciente para la miniatura de la galería",
+        "UIKit": "orientación de la imagen que entrega Photos (UIImage)",
+        "ImageIO": "claves de metadatos (orientación) al reescribir una foto recortada o filtrada, y miniatura de la última foto sin leer la fototeca",
+        "CoreLocation": "ubicación opcional en los metadatos de fotos y vídeos, solo si el usuario la activa"
+      }
+    },
+    "Freyja/DesignSystem": {
+      "frameworks": [
+        "CoreGraphics",
+        "Foundation"
+      ],
+      "uses": [
+        "Freyja/Motion"
+      ],
+      "reasons": {
+        "Freyja/Motion": "el tipo MotionCurve de los tokens de interacción"
+      }
+    },
+    "Freyja/Motion": {
+      "frameworks": [
+        "Foundation"
+      ],
+      "uses": []
+    }
+  }
+}

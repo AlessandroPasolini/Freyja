@@ -1,0 +1,19 @@
+# Xcode
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# Herramientas de Python
+Tools/.venv/
+__pycache__/
+*.pyc
+
+# Documento de diseño (unos 100 MB): vive fuera de git, ver Design/README.md
+Design/*.pxd
+# Diseño v2 (carpeta «Freyja Pantallas»): documentos y exportaciones a tamaño completo, más de 1 GB. Las vistas
+# reducidas de Design/v2-previews sí se versionan
+Design/v2/

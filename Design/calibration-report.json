@@ -1,0 +1,46 @@
+[
+  {
+    "region": "Total",
+    "rms255": 2.49
+  },
+  {
+    "region": "Foto sin interfaz (suelo de compresión)",
+    "rms255": 2.82
+  },
+  {
+    "region": "Barra superior e iconos",
+    "rms255": 1.28
+  },
+  {
+    "region": "Cúpula y etiquetas",
+    "rms255": 3.46
+  },
+  {
+    "region": "Barra inferior",
+    "rms255": 1.54
+  },
+  {
+    "region": "Obturador",
+    "rms255": 3.66
+  },
+  {
+    "region": "Botón de modos",
+    "rms255": 1.4
+  },
+  {
+    "region": "Botón de ajustes",
+    "rms255": 1.34
+  },
+  {
+    "region": "Botón cambiar cámara",
+    "rms255": 1.31
+  },
+  {
+    "region": "Píldora de zoom",
+    "rms255": 1.39
+  },
+  {
+    "region": "Galería",
+    "rms255": 2.19
+  }
+]

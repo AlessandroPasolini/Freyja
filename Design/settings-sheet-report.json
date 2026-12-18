@@ -1,0 +1,22 @@
+[
+  {
+    "region": "Hoja completa",
+    "rms255": 5.02
+  },
+  {
+    "region": "Panel sin controles",
+    "rms255": 1.54
+  },
+  {
+    "region": "Asa",
+    "rms255": 3.56
+  },
+  {
+    "region": "Opciones (círculo, glifo y texto)",
+    "rms255": 8.51
+  },
+  {
+    "region": "Fuera de la hoja (suelo: foto aplanada)",
+    "rms255": 4.33
+  }
+]

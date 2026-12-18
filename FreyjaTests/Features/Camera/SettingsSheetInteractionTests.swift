@@ -1,0 +1,100 @@
+import Foundation
+import Testing
+@testable import Freyja
+
+/// Recorrido 6: apertura, arrastre, umbral de cierre e interruptores de la hoja de ajustes.
+@MainActor
+@Suite("Hoja de ajustes", .tags(.interaction))
+struct SettingsSheetInteractionTests {
+    @Test func settingsSheetStartsHiddenAndGrowsFromThePill() {
+        let (model, clock) = makeInteractionModel()
+        #expect(!model.sceneState(at: clock.now).settingsSheet.isVisible)
+        model.toggleSettingsSheet()
+        let halfway = model.sceneState(at: clock.now + CameraMotionTokens.sheetAppear.duration / 2).settingsSheet
+        #expect(halfway.growth > 0.5 && halfway.growth < 1, "crece desacelerando")
+        #expect(halfway.presentation == 1, "no se desliza: crece en su sitio desde la píldora")
+        #expect(model.sceneState(at: clock.now + CameraMotionTokens.sheetAppear.duration).settingsSheet.growth == 1)
+        clock.now += 1
+        model.toggleSettingsSheet()
+        #expect(!model.sceneState(at: clock.now + CameraMotionTokens.sheetDisappear.duration).settingsSheet.isVisible,
+                "vuelve a la píldora")
+    }
+
+    @Test func shortDragSettlesBackAndLongDragCloses() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        clock.now += 1
+        let travel = CameraMotionTokens.sheetTravel
+        model.sheetDragChanged(translationY: travel * 0.1)
+        #expect(abs(model.sceneState(at: clock.now).settingsSheet.presentation - 0.9) < 1e-9, "sigue al dedo")
+        model.sheetDragEnded(predictedTranslationY: travel * 0.15)
+        #expect(model.isSettingsSheetShown)
+        #expect(model.sceneState(at: clock.now + CameraMotionTokens.sheetSettle.duration).settingsSheet.presentation == 1)
+
+        clock.now += 1
+        model.sheetDragChanged(translationY: travel * 0.2)
+        model.sheetDragEnded(predictedTranslationY: travel * 0.6)
+        #expect(!model.isSettingsSheetShown)
+        #expect(!model.sceneState(at: clock.now + CameraMotionTokens.sheetDisappear.duration).settingsSheet.isVisible)
+    }
+
+    @Test func draggingUpOnlyStretchesALittle() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        clock.now += 1
+        model.sheetDragChanged(translationY: -CameraMotionTokens.sheetTravel)
+        let presentation = model.sceneState(at: clock.now).settingsSheet.presentation
+        #expect(abs(presentation - (1 + CameraMotionTokens.sheetRubberBand)) < 1e-9)
+    }
+
+    @Test func crossingTheDismissThresholdTicksOnceEachWay() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        clock.now += 1
+        let travel = CameraMotionTokens.sheetTravel
+        model.sheetDragChanged(translationY: travel * 0.1)
+        let before = model.hapticCue
+        model.sheetDragChanged(translationY: travel * 0.4)
+        model.sheetDragChanged(translationY: travel * 0.45)
+        #expect(model.hapticCue != before && model.hapticCue?.token == CameraMotionTokens.sheetThresholdHaptic)
+        let armed = model.hapticCue
+        model.sheetDragChanged(translationY: travel * 0.1)
+        #expect(model.hapticCue != armed, "volver por debajo del umbral también avisa")
+    }
+
+    @Test func theNineOptionsFollowTheGridInReadingOrder() {
+        #expect(SettingsSheetOption.allCases.count == SettingsSheetStyleSheet.options.count)
+        #expect(SettingsSheetOption.allCases == [.shutter, .whiteBalance, .iso, .depth, .tint, .exposureCompensation,
+                                                 .aperture, .macro, .level])
+        #expect(SettingsSheetOption.iso.glyph(isOn: false) == .text("ISO"))
+        #expect(SettingsSheetOption.allCases.filter(\.isToggle) == [.macro, .level])
+    }
+
+    @Test func togglesTurnYellowWhenOnAndWhiteWhenOff() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        let macro = SettingsSheetOption.macro.rawValue
+        #expect(!model.isOptionOn(.macro), "empieza apagada")
+        #expect(model.sceneState(at: clock.now).settingsSheet.optionContents[macro]?.glyph == .symbol(["camera.macro.slash"]))
+        model.toggleOption(macro)
+        #expect(model.isOptionOn(.macro))
+        #expect(model.hapticCue?.token == CameraMotionTokens.optionOnHaptic)
+        let on = model.sceneState(at: clock.now + CameraMotionTokens.optionHighlight.duration).settingsSheet
+        #expect(on.optionContents[macro]?.highlight == 1, "encendida, en amarillo")
+        #expect(on.optionContents[macro]?.glyph == .symbol(["camera.macro"]))
+        #expect(on.onAmount(ofOption: macro) == 1, "no se atenúa: el estado lo dice el color")
+        #expect(on.optionContents[SettingsSheetOption.level.rawValue]?.highlight == 0, "las demás siguen en blanco")
+        clock.now += 1
+        model.toggleOption(macro)
+        #expect(model.hapticCue?.token == CameraMotionTokens.optionOffHaptic)
+        #expect(model.sceneState(at: clock.now + CameraMotionTokens.optionHighlight.duration).settingsSheet.optionContents[macro]?.highlight == 0)
+    }
+
+    @Test func reduceMotionFadesTheSheetInPlace() {
+        let (model, clock) = makeInteractionModel(reduceMotion: true)
+        model.showSettingsSheet()
+        let state = model.sceneState(at: clock.now + CameraMotionTokens.sheetCrossfade.duration / 2).settingsSheet
+        #expect(state.presentation == 1 && state.growth == 1, "ni se desliza ni crece")
+        #expect(state.opacity > 0 && state.opacity < 1)
+    }
+}

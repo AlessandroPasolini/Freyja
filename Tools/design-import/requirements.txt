@@ -1,0 +1,7 @@
+numpy>=2.0
+scipy>=1.13
+pillow>=10.4
+pillow-heif>=0.18
+lz4>=4.3
+skia-python>=87.6
+opencv-python-headless

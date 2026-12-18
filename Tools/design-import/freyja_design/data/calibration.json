@@ -1,0 +1,27 @@
+{
+  "_comment": "Equivalencias medidas contra QuickLook/Preview.heic del .pxd. Regenerar con calibration/calibrate.py; las unidades de longitud son puntos de dise\u00f1o.",
+  "shadowSigmaPerBlur": 0.25,
+  "strokeWidthPerStoredWidth": 0.5,
+  "bloomSigmaPerRadius": 0.5,
+  "tiltShiftSigmaPerRadius": 0.42,
+  "tiltShiftFocusPerStoredSize": 0.5,
+  "gaussianSigmaPerRadius": 0.8,
+  "bokehDiscRadiusPerRadius": 0.5,
+  "gradientSmoothness": 0.454,
+  "frostedSigma": 8.0,
+  "domeSigma": 6.0,
+  "spotlight": {
+    "light": [
+      360.0,
+      1520.5305,
+      170.1418
+    ],
+    "target": [
+      360.0,
+      -1500.0,
+      0.0
+    ],
+    "concentration": 1.6863,
+    "gain": 4.0291
+  }
+}

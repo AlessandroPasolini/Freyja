@@ -1,0 +1,18 @@
+{
+  "_comment": "Glifos que la app dibuja con SF Symbols o con la fuente del sistema en lugar del trazado del .pxd. El nombre, el peso y el giro se midieron ajustando cada símbolo a la caja del trazado (IoU contra el trazado, peso y giro de mejor ajuste). quarterTurnsClockwise gira el símbolo en sentido horario. La caja del trazado fija tamaño y posición, así que las proporciones son las del documento.",
+  "symbols": {
+    "iconFilters": {"codepoint": "U+100BEE", "name": "square.2.layers.3d.top.filled", "weight": "medium", "quarterTurnsClockwise": 1},
+    "iconGrid": {"codepoint": "U+100B8C", "name": "squareshape.split.2x2.dotted", "weight": "medium", "quarterTurnsClockwise": 1},
+    "iconAspectRatio": {"codepoint": "U+100796", "name": "aspectratio", "weight": "medium", "quarterTurnsClockwise": 1},
+    "iconFlash": {"codepoint": "U+1002E5", "name": "bolt", "weight": "semibold", "quarterTurnsClockwise": 1},
+    "iconLivePhoto": {"codepoint": "U+100421", "name": "livephoto", "weight": "medium", "quarterTurnsClockwise": 0},
+    "iconCameraModes": {"codepoint": "U+101141", "name": "sharedwithyou", "weight": "regular", "quarterTurnsClockwise": 1},
+    "iconSwitchCamera": {"codepoint": "U+1002AF", "name": "arrow.triangle.2.circlepath", "weight": "medium", "quarterTurnsClockwise": 1},
+    "iconSettings": {"codepoint": "U+100C17", "name": "slider.horizontal.below.square.filled.and.square", "weight": "medium", "quarterTurnsClockwise": 1},
+    "settingsOptionGlyph": {"codepoint": "U+100C17", "name": "slider.horizontal.below.square.filled.and.square", "weight": "medium", "quarterTurnsClockwise": 0}
+  },
+  "texts": {
+    "_comment": "El trazado de «LIVE» coincide con SF Pro Display de ancho estándar y peso regular (IoU 0,86 frente a 0,26 del ancho condensado); la diferencia restante es el espaciado, que la app ajusta para ocupar la caja del documento.",
+    "settingsOptionLabel": {"text": "LIVE", "weight": "regular", "width": "standard"}
+  }
+}
