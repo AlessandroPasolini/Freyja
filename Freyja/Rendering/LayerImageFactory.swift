@@ -107,9 +107,11 @@ final class LayerImageFactory {
         let width = Int(extent.width), height = Int(extent.height)
         let bytesPerRow = width * 8
         var data = Data(count: bytesPerRow * height)
-        data.withUnsafeMutableBytes { buffer in
-            guard let baseAddress = buffer.baseAddress else { return }
-            context.render(image, toBitmap: baseAddress, rowBytes: bytesPerRow, bounds: extent, format: .RGBAh, colorSpace: nil)
+        RenderSignposts.interval("Hornear capa") {
+            data.withUnsafeMutableBytes { buffer in
+                guard let baseAddress = buffer.baseAddress else { return }
+                context.render(image, toBitmap: baseAddress, rowBytes: bytesPerRow, bounds: extent, format: .RGBAh, colorSpace: nil)
+            }
         }
         return CIImage(bitmapData: data, bytesPerRow: bytesPerRow, size: CGSize(width: width, height: height), format: .RGBAh, colorSpace: nil)
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))

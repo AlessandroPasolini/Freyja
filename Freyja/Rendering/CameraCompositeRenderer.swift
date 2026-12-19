@@ -401,7 +401,7 @@ final class CameraCompositeRenderer {
 
     private func scene(for space: DesignSpace) -> PreparedScene {
         if let preparedScene, preparedScene.space == space { return preparedScene }
-        let scene = PreparedScene(space: space, context: context)
+        let scene = RenderSignposts.interval("Hornear escena") { PreparedScene(space: space, context: context) }
         preparedScene = scene
         galleryThumbnailCache = nil
         return scene

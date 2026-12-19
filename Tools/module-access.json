@@ -41,6 +41,7 @@
         "Foundation",
         "Metal",
         "MetalKit",
+        "os",
         "QuartzCore",
         "SwiftUI",
         "UIKit",
@@ -51,6 +52,7 @@
         "Freyja/Capture"
       ],
       "reasons": {
+        "os": "intervalos de OSSignposter (Points of Interest) para perfilar el render en Instruments",
         "Freyja/Capture": "los protocolos BackgroundSource y GalleryPhotoSource que consume la vista Metal",
         "CoreText": "contornos del texto de la hoja de ajustes con la fuente del sistema"
       }
@@ -62,6 +64,7 @@
         "CoreLocation",
         "Foundation",
         "ImageIO",
+        "os",
         "Photos",
         "UIKit"
       ],
@@ -69,6 +72,7 @@
         "Freyja/DesignSystem"
       ],
       "reasons": {
+        "os": "intervalos de OSSignposter (Points of Interest) para perfilar el procesado de fotos en Instruments",
         "Freyja/DesignSystem": "DesignSpace para colocar el fotograma en el lienzo; las opciones de la barra superior (flash, filtro, proporción) y la geometría del recorte de la toma",
         "Photos": "guardar en la fototeca las fotos y los vídeos, y leer el elemento más reciente para la miniatura de la galería",
         "UIKit": "orientación de la imagen que entrega Photos (UIImage)",

@@ -56,6 +56,8 @@ nonisolated final class PhotoLibraryThumbnailSource: NSObject, GalleryPhotoSourc
     /// Foto recién hecha (ya filtrada y recortada). Sin acceso de lectura es lo único que llena la miniatura; con él,
     /// el aviso de cambio de la fototeca la sustituye por el elemento guardado.
     func showCapturedPhoto(_ data: Data) {
+        let signpostState = CaptureSignposts.begin("Miniatura de la captura")
+        defer { CaptureSignposts.end("Miniatura de la captura", signpostState) }
         guard let imageSource = CGImageSourceCreateWithData(data as CFData, nil) else { return }
         let thumbnailOptions = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

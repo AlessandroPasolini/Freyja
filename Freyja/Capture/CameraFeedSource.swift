@@ -269,7 +269,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         guard error == nil, let data = photo.fileDataRepresentation() else { return }
         let id = photo.resolvedSettings.uniqueID
         guard let pending = pendingLock.withLock({ pendingPhotos[id] }) else { return }
-        let processed = PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) ?? data
+        let processed = CaptureSignposts.interval("PhotoLook") { PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) } ?? data
         pendingLock.withLock { pendingPhotos[id]?.photoData = processed }
     }
 

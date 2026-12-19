@@ -56,6 +56,8 @@ final class HistogramSampler {
     func sample(_ image: CIImage, region: CGRect, at time: TimeInterval) -> Histogram? {
         guard time - lastSample >= Self.interval, !region.isEmpty else { return nil }
         lastSample = time
+        let signpostState = RenderSignposts.begin("Histograma")
+        defer { RenderSignposts.end("Histograma", signpostState) }
         let scale = Self.sampleLongSide / max(region.width, region.height)
         let width = max(Int((region.width * scale).rounded()), 1)
         let height = max(Int((region.height * scale).rounded()), 1)

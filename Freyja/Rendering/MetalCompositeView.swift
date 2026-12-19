@@ -58,13 +58,14 @@ struct MetalCompositeView: UIViewRepresentable {
         func draw(in view: MTKView) {
             let drawableSize = view.drawableSize
             guard drawableSize.width > 0, drawableSize.height > 0,
-                  let drawable = view.currentDrawable,
+                  let drawable = RenderSignposts.interval("Drawable", { view.currentDrawable }),
                   let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+            commandBuffer.label = "Freyja fotograma"
 
             let canvasSize = CameraStyleSheet.canvasSize
             let space = DesignSpace(pixelsPerPoint: drawableSize.width / canvasSize.width, canvasSize: canvasSize)
             // Sin fotograma se compone igual sobre negro: la interfaz se ve desde el primer momento
-            let state = stateProvider.sceneState(at: CACurrentMediaTime())
+            let state = RenderSignposts.interval("sceneState") { stateProvider.sceneState(at: CACurrentMediaTime()) }
             let captureFrame = state.captureFrame ?? CaptureFrameGeometry.documentFrame
             let background = source?.backgroundImage(for: space, captureFrame: captureFrame)
                 ?? CIImage(color: .black).cropped(to: space.pixelExtent)
@@ -73,8 +74,10 @@ struct MetalCompositeView: UIViewRepresentable {
                                                        at: CACurrentMediaTime()) {
                 stateProvider.histogramSampled(histogram)
             }
-            let composite = renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state,
-                                             galleryPhoto: galleryPhotoSource?.latestPhoto)
+            let composite = RenderSignposts.interval("Componer") {
+                renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state,
+                                 galleryPhoto: galleryPhotoSource?.latestPhoto)
+            }
 
             // El lienzo se ancla arriba; si la vista es más alta que 720:1560, el sobrante queda en negro
             let anchoredToTop = composite.transformed(by: CGAffineTransform(translationX: 0, y: drawableSize.height - space.pixelExtent.height))
@@ -84,9 +87,11 @@ struct MetalCompositeView: UIViewRepresentable {
                 drawable.texture
             }
             destination.colorSpace = outputColorSpace
-            _ = try? renderer.context.startTask(toRender: frame, to: destination)
-            commandBuffer.present(drawable)
-            commandBuffer.commit()
+            RenderSignposts.interval("Render CI") { _ = try? renderer.context.startTask(toRender: frame, to: destination) }
+            RenderSignposts.interval("Present") {
+                commandBuffer.present(drawable)
+                commandBuffer.commit()
+            }
         }
     }
 }

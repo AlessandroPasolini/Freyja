@@ -172,7 +172,9 @@ final class PreparedScene {
         let key = "\(icon.token.shape.rawValue)|\(symbol)|\(colorKey)"
         if let cached = appIconCache[key] { return cached }
         let token = color.map { PreparedScene.variant(of: icon.token, color: $0) } ?? icon.token
-        let image = factory.bake(factory.flattenedNormalLayer(token, coverage: rasterizer.coverage(icon.token.shape, appSymbol: symbol)))
+        let image = RenderSignposts.interval("Hornear icono") {
+            factory.bake(factory.flattenedNormalLayer(token, coverage: rasterizer.coverage(icon.token.shape, appSymbol: symbol)))
+        }
         appIconCache[key] = image
         return image
     }
@@ -187,6 +189,8 @@ final class PreparedScene {
     func settingsOptionGlyph(_ option: SettingsOption, glyph: SettingsOptionGlyph, highlighted: Bool) -> CIImage {
         let key = "glyph|\(option.glyphToken.shape.rawValue)|\(glyph)|\(highlighted)"
         if let cached = settingsOptionContentCache[key] { return cached }
+        let signpostState = RenderSignposts.begin("Hornear glifo de opción")
+        defer { RenderSignposts.end("Hornear glifo de opción", signpostState) }
         let shape = option.glyphToken.shape
         let coverage: CIImage
         switch glyph {
