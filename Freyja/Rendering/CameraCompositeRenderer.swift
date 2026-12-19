@@ -458,12 +458,16 @@ nonisolated final class CameraCompositeRenderer {
         guard let bakeQueue, !hasPrewarmedScene else { return }
         hasPrewarmedScene = true
         let mode = BakeMode.inBackground(bakeQueue)
-        for icon in scene.icons {
-            guard let symbol = state.iconSymbols[icon.owner] else { continue }
+        // La cola es en serie: primero los símbolos tal como se ven ahora, después sus variantes encendidas
+        let appIcons = scene.icons.compactMap { icon in state.iconSymbols[icon.owner].map { (icon, $0) } }
+        for (icon, symbol) in appIcons {
+            _ = scene.appIcon(icon, symbol: symbol, color: nil, mode: mode)
+        }
+        for (icon, symbol) in appIcons {
+            _ = scene.appIcon(icon, symbol: symbol, color: CameraMotionTokens.activeIconColor, mode: mode)
             // El color de aviso solo en los iconos que la app tiñe (el flash)
-            let colors = [nil, CameraMotionTokens.activeIconColor] + (state.iconTints[icon.owner] != nil ? [CameraMotionTokens.warningIconColor] : [])
-            for color in colors {
-                _ = scene.appIcon(icon, symbol: symbol, color: color, mode: mode)
+            if state.iconTints[icon.owner] != nil {
+                _ = scene.appIcon(icon, symbol: symbol, color: CameraMotionTokens.warningIconColor, mode: mode)
             }
         }
         for (index, content) in state.settingsSheet.optionContents {

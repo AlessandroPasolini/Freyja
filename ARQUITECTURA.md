@@ -32,7 +32,7 @@ La interfaz está más avanzada que la captura. Estas son las diferencias conoci
 | --- | --- | --- | --- |
 | [`App`](Freyja/App) | Punto de entrada; elige el fondo según el argumento de lanzamiento. | Features/Camera, Capture | [UI](FreyjaUITests) |
 | [`Features/Camera`](Freyja/Features/Camera) | Pantalla, zonas táctiles, gestos y estado de interacción. | DesignSystem, Motion, Rendering, Capture | [Modelo](FreyjaTests/Features/Camera) |
-| [`Rendering`](Freyja/Rendering) | Composición en Core Image y kernels Metal; vista MetalKit. | DesignSystem, Capture | [Fidelidad](FreyjaTests/Rendering) |
+| [`Rendering`](Freyja/Rendering) | Composición en Core Image y kernels Metal; vista con capa Metal y hilo de render propio. | DesignSystem, Capture | [Fidelidad](FreyjaTests/Rendering) |
 | [`Capture`](Freyja/Capture) | Fondo (cámara trasera), fotos, vídeo con audio, zoom, guardado en Fotos y el último elemento de Fotos para la galería. | DesignSystem | [Captura](FreyjaTests/Features/Camera/CaptureTests.swift) (con una captura simulada) y UI |
 | [`DesignSystem`](Freyja/DesignSystem) | Tokens generados desde el .pxd, tokens de interacción, catálogo de controles, geometría del selector, rejilla de diseño de los paneles. | Motion | [Tokens](FreyjaTests/DesignSystem) |
 | [`Motion`](Freyja/Motion) | Curvas temporales y valores animados por instante. | — | [Curvas](FreyjaTests/Motion) |
@@ -45,7 +45,7 @@ Fuera del target:
 ## Recorrido 1: un fotograma
 
 1. **Fondo.** [`CameraFeedSource`](Freyja/Capture/CameraFeedSource.swift) recibe el fotograma de AVFoundation en su cola y lo guarda. En retrato rota en origen. Coloca la imagen en píxeles del lienzo, cubriéndolo y sin recortar lo que sobresale: el cristal esmerilado desenfoca la imagen entera, como Pixelmator. Sin cámara (simulador, sin permiso o `-FreyjaBackground none`) no hay fuente y el render compone sobre negro. La foto del documento solo existe en las pruebas ([`DocumentContent`](FreyjaTests/Support/DocumentContent.swift)), que la colocan como Pixelmator.
-2. **Bucle.** [`MetalCompositeView`](Freyja/Rendering/MetalCompositeView.swift) dibuja a 60 fps. Calcula la escala (`DesignSpace`: píxeles por punto de diseño) y pide a la pantalla el `CameraSceneState` de ese instante.
+2. **Bucle.** [`MetalCompositeView`](Freyja/Rendering/MetalCompositeView.swift) dibuja a 60 fps en dos hilos. En el principal, un `CADisplayLink` pide a la pantalla el `CameraSceneState` de cada refresco y lo deja, inmutable, tras un cerrojo. En el hilo de render, un `CAMetalDisplayLink` entrega el drawable; con él se calcula la escala (`DesignSpace`: píxeles por punto de diseño), se compone el último estado publicado y se presenta. Lo que hay que hornear (la escena, los símbolos y textos de la app) se encarga a una cola aparte: mientras tanto el fotograma sale sin ese elemento, o con el que había antes en su sitio. Las pruebas hornean en el momento (`bakeQueue = nil`).
 3. **Composición.** [`CameraCompositeRenderer.compose`](Freyja/Rendering/CameraCompositeRenderer.swift) aplica las capas del documento de abajo arriba:
    1. Cristal esmerilado: negro opaco, negro al 60/60/89,7 % y copia desenfocada recortada por ese alfa.
    2. Luz de la cúpula: desenfoque, exposición y foco.

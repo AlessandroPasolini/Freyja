@@ -37,8 +37,9 @@ El mismo en todas las trazas, para poder compararlas:
 
 | Intervalo | Dónde |
 |---|---|
-| `Drawable`, `sceneState`, `Componer`, `Render CI`, `Present` | Cada fotograma de la vista Metal |
-| `Hornear escena`, `Hornear icono`, `Hornear glifo de opción`, `Hornear capa` | Horneados de capas estáticas |
+| `sceneState` | Cada refresco, en el hilo principal |
+| `Componer`, `Render CI`, `Present` | Cada fotograma, en el hilo de render (`Freyja.render`) |
+| `Hornear escena`, `Hornear icono`, `Hornear glifo de opción`, `Hornear capa` | Horneados de capas estáticas, casi todos en la cola `Freyja.horneado` |
 | `Histograma` | Muestreo del histograma |
 | `PhotoLook`, `Miniatura de la captura` | Procesado de cada foto y su miniatura |
 

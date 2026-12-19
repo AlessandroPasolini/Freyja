@@ -3,7 +3,7 @@ import Foundation
 
 /// Fondo colocado en el espacio de píxeles del lienzo (y hacia arriba). Puede exceder el lienzo:
 /// el cristal esmerilado desenfoca la imagen completa antes de recortar, como en el documento.
-protocol BackgroundSource: AnyObject {
+nonisolated protocol BackgroundSource: AnyObject {
     /// `captureFrame`: la toma en puntos de diseño. Lo que cae dentro es exactamente lo que se guardará.
     func backgroundImage(for space: DesignSpace, captureFrame: CGRect) -> CIImage?
 }

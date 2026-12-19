@@ -39,7 +39,7 @@ nonisolated struct Histogram: Sendable, Equatable {
 
 /// Mide el histograma de la imagen de fondo unas pocas veces por segundo, sobre una copia pequeña: basta para un gráfico
 /// de 32 barras y no carga el dibujo de cada fotograma.
-final class HistogramSampler {
+nonisolated final class HistogramSampler {
     /// Lado mayor de la copia que se mide, en píxeles.
     private static let sampleLongSide: CGFloat = 96
     private static let interval: TimeInterval = 0.1
