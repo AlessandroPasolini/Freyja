@@ -103,3 +103,21 @@ nonisolated enum ZoomDialScale {
         "\(millimeters)MM"
     }
 }
+
+/// Tamaños de la escala del zoom, en puntos de diseño, tomados del diseño v2 (MainZoom): la escala se dibuja sobre la pista
+/// de la cúpula del v1, pero sus marcas y textos miden lo que miden en el v2, que manda donde difieren. Antes se usaban la
+/// marca y el texto de la cúpula del v1, unas 1,6 y 1,9 veces más pequeños.
+nonisolated enum ZoomDialMetrics {
+    private typealias Zoom = DesignV2StyleSheet.Zoom
+
+    /// Largo de las marcas de las lentes y de la marca fija del centro.
+    static var tickLength: CGFloat { Zoom.centerTick.frame.height }
+    /// Altura de mayúscula del factor (las lentes y la lectura actual): el texto va girado, así que es el ancho de su caja.
+    static var factorCapHeight: CGFloat { Zoom.currentFactorLabel.frame.width }
+    /// Altura de mayúscula de la focal de la lectura actual.
+    static var focalCapHeight: CGFloat { Zoom.currentFocalLabel.frame.width }
+    /// Del extremo exterior de la marca del centro al principio del factor, a lo largo del radio.
+    static var factorOffset: CGFloat { Zoom.currentFactorLabel.frame.minY - Zoom.centerTick.frame.minY }
+    /// Hueco entre el final del factor y el principio de la focal, a lo largo del radio.
+    static var focalGap: CGFloat { Zoom.currentFocalLabel.frame.minY - Zoom.currentFactorLabel.frame.maxY }
+}

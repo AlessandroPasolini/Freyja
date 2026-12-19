@@ -316,11 +316,9 @@ nonisolated final class CameraCompositeRenderer {
         let space = scene.space
         let domeCoverage = dial.place(scene.rasterizer.coverage(.lensDialDomeClip), applyingOpacity: false)
         let tickBounds = CameraShapes[.lensTickCenter].bounds
-        let labelBounds = CameraShapes[.lensLabelCenter].bounds
         let tickRest = space.pixelPoint(fromDesign: track.tick.restCenter)
-        // Extremo exterior de la marca: las cortas se acortan hacia dentro desde él
+        // Extremo exterior de la marca: las marcas (al largo del v2) cuelgan de él y las cortas se acortan hacia dentro
         let tickOuterY = space.pixelPoint(fromDesign: CGPoint(x: tickBounds.midX, y: tickBounds.minY)).y
-        let labelOutward = labelBounds.height / 2
         var output = base
 
         func visibility(atDegrees angle: Double) -> Double {
@@ -333,20 +331,21 @@ nonisolated final class CameraCompositeRenderer {
             let clipped = CompositeKernels.maskByCoverage(faded, coverage: domeCoverage).cropped(to: scene.dialVisibleRect)
             output = CompositeKernels.sourceOver(base: output, layer: clipped)
         }
-        /// Un texto radial que empieza `inset` puntos hacia dentro del extremo exterior de la zona de textos.
+        /// Un texto radial que empieza `inset` puntos más hacia dentro que el factor del diseño v2: a `factorOffset` del
+        /// extremo exterior de la marca de ese ángulo.
         func drawText(_ text: (image: CIImage, length: CGFloat), atDegrees angle: Double, inset: CGFloat, opacity: Double) {
             let radians = angle * .pi / 180
-            let labelCenter = LensDialGeometry.center(of: .label, atDegrees: angle, track: track)
-            let distance = labelOutward - inset
-            let start = CGPoint(x: labelCenter.x - distance * sin(radians), y: labelCenter.y - distance * cos(radians))
+            let tickCenter = LensDialGeometry.center(of: .tick, atDegrees: angle, track: track)
+            let distance = tickBounds.height / 2 - ZoomDialMetrics.factorOffset - inset
+            let start = CGPoint(x: tickCenter.x - distance * sin(radians), y: tickCenter.y - distance * cos(radians))
             let target = space.pixelPoint(fromDesign: start)
             draw(text.image, transform: CGAffineTransform(rotationAngle: radians)
                 .concatenating(CGAffineTransform(translationX: target.x, y: target.y)), opacity: opacity)
         }
 
-        let capHeight = labelBounds.width
-        let focalCapHeight = capHeight * CameraMotionTokens.zoomDialFocalTextScale
-        let gap = CameraMotionTokens.zoomDialTextGap
+        let capHeight = ZoomDialMetrics.factorCapHeight
+        let focalCapHeight = ZoomDialMetrics.focalCapHeight
+        let gap = ZoomDialMetrics.focalGap
         let layout = zoomDial.layout
 
         for mark in ZoomDialScale.marks(for: layout) {
@@ -362,12 +361,12 @@ nonisolated final class CameraCompositeRenderer {
                 .concatenating(CGAffineTransform(translationX: 0, y: tickOuterY - tickRest.y))
                 .concatenating(CGAffineTransform(rotationAngle: angle * .pi / 180))
                 .concatenating(CGAffineTransform(translationX: target.x, y: target.y))
-            draw(scene.dialTick, transform: transform, opacity: fade * (isLens ? 1 : CameraMotionTokens.zoomDialMinorTickOpacity))
+            draw(scene.zoomDialTick, transform: transform, opacity: fade * (isLens ? 1 : CameraMotionTokens.zoomDialMinorTickOpacity))
         }
 
         // Marca fija del centro, en amarillo y entera, por encima de la marca de la escala que pase por debajo
         let centerTarget = space.pixelPoint(fromDesign: LensDialGeometry.center(of: .tick, atDegrees: 0, track: track))
-        draw(scene.dialCenterTick, transform: CGAffineTransform(translationX: centerTarget.x - tickRest.x, y: centerTarget.y - tickRest.y),
+        draw(scene.zoomDialCenterTick, transform: CGAffineTransform(translationX: centerTarget.x - tickRest.x, y: centerTarget.y - tickRest.y),
              opacity: 1)
 
         // Factores de las lentes y del zoom máximo, con su «×» como en el diseño v2; se apartan del centro para dejar sitio

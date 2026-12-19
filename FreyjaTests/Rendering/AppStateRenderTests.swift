@@ -83,8 +83,9 @@ struct AppStateRenderTests {
         let tick = CameraShapes[.lensTickCenter].bounds
         let center = color(at: CGPoint(x: tick.midX, y: tick.midY), in: image, context: context)
         #expect(center.x > 0.9 && center.y > 0.7 && center.z < 0.3, "amarillo: \(center)")
-        // Ningún píxel de la lectura amarilla sale de la cúpula, y alguno la colorea
-        let readout = CameraShapes[.lensLabelCenter].bounds
+        // La lectura amarilla queda bajo la marca, donde la pone el diseño v2, y la colorea
+        let readoutTop = tick.minY + ZoomDialMetrics.factorOffset
+        let readout = CGRect(x: tick.midX - 1, y: readoutTop, width: 2, height: DesignV2StyleSheet.Zoom.currentFactorLabel.frame.height)
         var yellowPixels = 0
         for y in stride(from: readout.minY, through: readout.maxY, by: 1) {
             let sample = color(at: CGPoint(x: readout.midX, y: y), in: image, context: context)

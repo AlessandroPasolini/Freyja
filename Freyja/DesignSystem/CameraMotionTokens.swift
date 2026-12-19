@@ -29,13 +29,9 @@ nonisolated enum CameraMotionTokens {
 
     /// Grados de escala por cada duplicación del zoom: de 0,5× a 2× caben en la parte visible de la cúpula.
     static let zoomDialDegreesPerDoubling = 20.0
-    /// Las marcas cortas son la marca del documento acortada y más tenue; las de las lentes, la del documento tal cual.
+    /// Las marcas cortas son las de las lentes acortadas y más tenues (tamaños en `ZoomDialMetrics`).
     static let zoomDialMinorTickLength: CGFloat = 0.55
     static let zoomDialMinorTickOpacity: CGFloat = 0.55
-    /// La focal de la lectura actual va debajo del factor, más pequeña; su opacidad es la del diseño v2.
-    static let zoomDialFocalTextScale: CGFloat = 0.8
-    /// Hueco, en puntos de diseño, entre el factor y la focal a lo largo del radio.
-    static let zoomDialTextGap: CGFloat = 6
     /// Alrededor de la marca del centro el valor actual sustituye a los textos de las lentes, que se desvanecen.
     static let zoomDialCenterClearDegrees = 9.0
     /// La escala sube desde detrás de la barra inferior al empezar a hacer zoom y se recoge cuando deja de usarse.

@@ -72,8 +72,10 @@ nonisolated final class PreparedScene: @unchecked Sendable {
     let glassControls: [GlassControl]
     let icons: [Icon]
     let dialTick: CIImage
-    /// La marca del documento en amarillo: la marca fija del centro de la escala del zoom (diseño v2, MainZoom).
-    let dialCenterTick: CIImage
+    /// Las marcas de la escala del zoom: la receta de la marca del documento al largo del diseño v2 (MainZoom), con el mismo
+    /// extremo exterior. La amarilla es la marca fija del centro.
+    let zoomDialTick: CIImage
+    let zoomDialCenterTick: CIImage
     let dialLabel: CIImage
     /// Receta de los textos del selector: la escala del zoom escribe sus textos con ella.
     let dialLabelToken: StyledLayerToken
@@ -139,7 +141,10 @@ nonisolated final class PreparedScene: @unchecked Sendable {
                         pivot: CGPoint(x: center.x.rounded(), y: center.y.rounded()))
         }
         dialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken))
-        dialCenterTick = layerFactory.bake(layerFactory.flattenedNormalLayer(PreparedScene.variant(of: tickToken, color: CameraMotionTokens.activeIconColor)))
+        let zoomTickCoverage = PreparedScene.zoomDialTickCoverage(rasterizer: shapeRasterizer)
+        zoomDialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken, coverage: zoomTickCoverage))
+        zoomDialCenterTick = layerFactory.bake(layerFactory.flattenedNormalLayer(
+            PreparedScene.variant(of: tickToken, color: CameraMotionTokens.activeIconColor), coverage: zoomTickCoverage))
         dialLabel = layerFactory.bake(layerFactory.flattenedNormalLayer(labelToken))
         dialLabelToken = labelToken
         dialVisibleRect = CGRect(x: extent.minX, y: extent.height - barTop, width: extent.width, height: barTop)
@@ -163,6 +168,17 @@ nonisolated final class PreparedScene: @unchecked Sendable {
                                       labelToken: option.label,
                                       center: CGPoint(x: circle.midX, y: circle.midY))
             })
+    }
+
+    /// La marca central del documento (trazo y remate redondo) alargada hacia dentro hasta `ZoomDialMetrics.tickLength`.
+    private static func zoomDialTickCoverage(rasterizer: ShapeRasterizer) -> CIImage {
+        let token = CameraShapes[.lensTickCenter]
+        guard case .stroke(let lineWidth, let lineCap) = token.kind else { preconditionFailure("La marca del selector es un trazo") }
+        let line = CGMutablePath()
+        line.move(to: CGPoint(x: token.bounds.midX, y: token.bounds.minY))
+        line.addLine(to: CGPoint(x: token.bounds.midX, y: token.bounds.minY + ZoomDialMetrics.tickLength))
+        return rasterizer.coverage(of: line.copy(strokingWithWidth: lineWidth, lineCap: lineCap, lineJoin: .round, miterLimit: 10),
+                                   named: "marca de la escala del zoom")
     }
 
     /// Relleno y halo en el color de encendido; la opacidad y el desenfoque del halo no cambian.
