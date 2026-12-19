@@ -72,7 +72,7 @@
         "Freyja/DesignSystem"
       ],
       "reasons": {
-        "os": "intervalos de OSSignposter (Points of Interest) para perfilar el procesado de fotos en Instruments",
+        "os": "intervalos de OSSignposter (Points of Interest) para perfilar el procesado de fotos en Instruments, y registro de los límites del zoom del dispositivo",
         "Freyja/DesignSystem": "DesignSpace para colocar el fotograma en el lienzo; las opciones de la barra superior (flash, filtro, proporción) y la geometría del recorte de la toma",
         "Photos": "guardar en la fototeca las fotos y los vídeos, y leer el elemento más reciente para la miniatura de la galería",
         "UIKit": "orientación de la imagen que entrega Photos (UIImage)",
