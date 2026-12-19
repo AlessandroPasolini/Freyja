@@ -6,8 +6,11 @@ import Metal
 /// El orden de las capas es el del documento, de abajo arriba; ver ARQUITECTURA.md («Un fotograma»).
 /// Cada instancia se usa desde un solo hilo a la vez (el de render en vivo, o el de la prueba).
 nonisolated final class CameraCompositeRenderer {
-    /// Para los horneados de capas estáticas.
+    /// Para los horneados de capas estáticas: guarda intermedios, que se reutilizan entre horneados.
     let context: CIContext
+    /// Para los fotogramas en vivo: mismas opciones, sin caché de intermedios, que en cada fotograma son distintos y solo
+    /// ocuparían memoria.
+    let liveContext: CIContext
     /// `nil`: lo que falta se hornea al pedirlo (pruebas, renders sueltos). Con cola, el render en vivo no espera: la escena
     /// y las capas de la app se hornean en ella y, mientras tanto, el fotograma sale sin ese elemento (o con el anterior).
     var bakeQueue: DispatchQueue?
@@ -25,11 +28,17 @@ nonisolated final class CameraCompositeRenderer {
     private var bakeMode: BakeMode { bakeQueue.map { .inBackground($0) } ?? .immediately }
 
     init(device: MTLDevice) {
-        context = CIContext(mtlDevice: device, options: [
+        context = Self.makeContext(device: device, name: "CameraComposite", cachesIntermediates: true)
+        liveContext = Self.makeContext(device: device, name: "CameraComposite.live", cachesIntermediates: false)
+    }
+
+    private static func makeContext(device: MTLDevice, name: String, cachesIntermediates: Bool) -> CIContext {
+        CIContext(mtlDevice: device, options: [
             // Pixelmator compone y aplica efectos sobre sRGB codificado; extendido para admitir valores > 1 tras la exposición
             .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!,
             .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
-            .name: "CameraComposite",
+            .cacheIntermediates: cachesIntermediates,
+            .name: name,
         ])
     }
 

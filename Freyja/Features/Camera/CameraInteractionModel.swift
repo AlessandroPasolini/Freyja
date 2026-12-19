@@ -99,6 +99,9 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     @ObservationIgnored private var optionPressAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var optionOnAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var optionHighlightAmounts: [Int: AnimatedValue] = [:]
+    /// Glifo y nombre traducido de cada opción para los interruptores de `settingsOptionsOn`: solo cambian al encender o
+    /// apagar una, así que no se traducen ni pasan a mayúsculas en cada fotograma.
+    @ObservationIgnored private var optionContentsCache: (optionsOn: [Bool], contents: [Int: SettingsOptionContent])?
     @ObservationIgnored private var sheetDragStartPresentation: Double?
     /// Desplazamiento de las opciones de la hoja en puntos de diseño, animado para el render.
     @ObservationIgnored private var settingsScroll = AnimatedValue(0)
@@ -641,12 +644,20 @@ final class CameraInteractionModel: CameraSceneStateProvider {
 
     /// Glifo y nombre de cada opción para el render, con el amarillo animado de los interruptores.
     private func settingsOptionContents(at time: TimeInterval) -> [Int: SettingsOptionContent] {
-        Dictionary(uniqueKeysWithValues: SettingsSheetOption.allCases.map { option in
-            let index = option.rawValue
-            return (index, SettingsOptionContent(glyph: option.glyph(isOn: settingsOptionsOn[index]),
-                                                 label: option.title.uppercased(),
-                                                 highlight: optionHighlightAmounts[index]?.value(at: time) ?? 0))
-        })
+        var contents: [Int: SettingsOptionContent]
+        if let cache = optionContentsCache, cache.optionsOn == settingsOptionsOn {
+            contents = cache.contents
+        } else {
+            contents = Dictionary(uniqueKeysWithValues: SettingsSheetOption.allCases.map { option in
+                let index = option.rawValue
+                return (index, SettingsOptionContent(glyph: option.glyph(isOn: settingsOptionsOn[index]), label: option.title.uppercased()))
+            })
+            optionContentsCache = (settingsOptionsOn, contents)
+        }
+        for (index, amount) in optionHighlightAmounts {
+            contents[index]?.highlight = amount.value(at: time)
+        }
+        return contents
     }
 
     // MARK: - Ajustes de captura

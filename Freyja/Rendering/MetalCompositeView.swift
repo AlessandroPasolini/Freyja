@@ -180,7 +180,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         self.device = device
         commandQueue = queue
         renderer = CameraCompositeRenderer(device: device)
-        histogramSampler = HistogramSampler(context: renderer.context, commandQueue: queue)
+        histogramSampler = HistogramSampler(context: renderer.liveContext, commandQueue: queue)
         // El fotograma no espera a ningún horneado: la escena y los símbolos de la app se preparan aparte
         renderer.bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
         super.init()
@@ -295,7 +295,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
             texture
         }
         destination.colorSpace = outputColorSpace
-        RenderSignposts.interval("Render CI") { _ = try? renderer.context.startTask(toRender: frame, to: destination) }
+        RenderSignposts.interval("Render CI") { _ = try? renderer.liveContext.startTask(toRender: frame, to: destination) }
         RenderSignposts.interval("Present") {
             commandBuffer.present(drawable)
             commandBuffer.commit()
