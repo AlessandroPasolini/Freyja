@@ -151,7 +151,10 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
 
     let device: MTLDevice
     /// Se llama desde la cola de Metal con cada histograma nuevo.
-    var histogramSampled: (@Sendable (Histogram) -> Void)?
+    var histogramSampled: (@Sendable (Histogram) -> Void)? {
+        get { lock.withLock { shared.histogramSampled } }
+        set { lock.withLock { shared.histogramSampled = newValue } }
+    }
 
     private struct Shared {
         var state: CameraSceneState?
@@ -162,6 +165,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         var runLoop: CFRunLoop?
         var isPaused = false
         var isStopped = false
+        var histogramSampled: (@Sendable (Histogram) -> Void)?
     }
 
     private let lock = NSLock()
@@ -172,6 +176,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
     private let histogramSampler: HistogramSampler
     private var displayLink: CAMetalDisplayLink?
     private var thread: Thread?
+    private let bakeQueue: DispatchQueue
 
     override init() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -182,7 +187,9 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         renderer = CameraCompositeRenderer(device: device)
         histogramSampler = HistogramSampler(context: renderer.liveContext, commandQueue: queue)
         // El fotograma no espera a ningún horneado: la escena y los símbolos de la app se preparan aparte
-        renderer.bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
+        let bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
+        self.bakeQueue = bakeQueue
+        renderer.bakeQueue = bakeQueue
         super.init()
     }
 
@@ -216,10 +223,14 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
     }
 
     func stop() {
-        let runLoop = lock.withLock {
+        let (runLoop, wasPaused) = lock.withLock {
+            let wasPaused = shared.isPaused
             shared.isStopped = true
-            return shared.runLoop
+            shared.isPaused = false
+            return (shared.runLoop, wasPaused)
         }
+        // Una cola suspendida no se puede liberar
+        if wasPaused { bakeQueue.resume() }
         guard let runLoop else { return }
         CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in
             displayLink?.invalidate()
@@ -230,9 +241,15 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
     }
 
     func setPaused(_ isPaused: Bool) {
-        let runLoop = lock.withLock {
+        let (runLoop, changed) = lock.withLock {
+            let changed = shared.isPaused != isPaused
             shared.isPaused = isPaused
-            return shared.runLoop
+            return (shared.runLoop, changed)
+        }
+        // En segundo plano Metal no admite trabajo de GPU: un horneado que se lanzara entonces fallaría y quedaría guardado
+        // mal en la caché. La cola se detiene (el horneado en curso termina) y sigue al volver
+        if changed {
+            isPaused ? bakeQueue.suspend() : bakeQueue.resume()
         }
         guard let runLoop else { return }
         CFRunLoopPerformBlock(runLoop, CFRunLoopMode.defaultMode.rawValue) { [self] in
@@ -278,7 +295,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         let captureFrame = state.captureFrame ?? CaptureFrameGeometry.documentFrame
         let background = snapshot.background?.backgroundImage(for: space, captureFrame: captureFrame)
             ?? CIImage(color: .black).cropped(to: space.pixelExtent)
-        if snapshot.wantsHistogram, let histogramSampled {
+        if snapshot.wantsHistogram, let histogramSampled = snapshot.histogramSampled {
             histogramSampler.sample(background, region: space.pixelRect(fromDesign: captureFrame), at: CACurrentMediaTime(),
                                     completion: histogramSampled)
         }
