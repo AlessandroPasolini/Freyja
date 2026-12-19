@@ -5,6 +5,8 @@ struct CameraControlsOverlay: View {
     let model: CameraInteractionModel
     /// Puntos de vista por punto de diseño.
     let scale: CGFloat
+    /// Alto del área segura superior del dispositivo (Dynamic Island, muesca), en puntos de vista: el lienzo la ignora.
+    var safeAreaTop: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Altura propia del control segmentado, medida tras su primera colocación.
@@ -72,7 +74,8 @@ struct CameraControlsOverlay: View {
             if let option = announcedAspectRatio {
                 let frame = model.captureFrame
                 AspectRatioLabel(option: option)
-                    .position(x: frame.midX * scale, y: (frame.minY + 40) * scale)
+                    .frame(width: CameraStyleSheet.canvasSize.width * scale)
+                    .padding(.top, AspectRatioLabel.top(captureFrameMinY: frame.minY, scale: scale, safeAreaTop: safeAreaTop))
                     .transition(.opacity)
             }
             // El selector de filtros ocupa la barra inferior: sus botones se quitan y la barra superior sigue

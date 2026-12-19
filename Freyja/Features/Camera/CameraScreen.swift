@@ -51,23 +51,26 @@ struct CameraScreen: View {
     }
 
     private var cameraInterface: some View {
-        GeometryReader { proxy in
-            let canvas = CameraStyleSheet.canvasSize
-            let scale = proxy.size.width / canvas.width
-            ZStack(alignment: .topLeading) {
-                MetalCompositeView(
-                    source: backgroundKind == .camera ? cameraFeed : nil,
-                    galleryPhotoSource: backgroundKind == .camera ? libraryThumbnail : nil,
-                    stateProvider: model
-                )
-                .accessibilityHidden(true)
-                CameraControlsOverlay(model: model, scale: scale)
+        // El lienzo ignora el área segura; el lector de fuera la mide para lo que debe quedar por debajo de la isla
+        GeometryReader { safeArea in
+            GeometryReader { proxy in
+                let canvas = CameraStyleSheet.canvasSize
+                let scale = proxy.size.width / canvas.width
+                ZStack(alignment: .topLeading) {
+                    MetalCompositeView(
+                        source: backgroundKind == .camera ? cameraFeed : nil,
+                        galleryPhotoSource: backgroundKind == .camera ? libraryThumbnail : nil,
+                        stateProvider: model
+                    )
+                    .accessibilityHidden(true)
+                    CameraControlsOverlay(model: model, scale: scale, safeAreaTop: safeArea.safeAreaInsets.top)
+                }
+                .frame(width: proxy.size.width, height: canvas.height * scale)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
-            .frame(width: proxy.size.width, height: canvas.height * scale)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea()
         }
         .background(Color.black)
-        .ignoresSafeArea()
         .statusBarHidden()
         .onChange(of: reduceMotion) { _, newValue in model.reduceMotion = newValue }
         .task { await followDeviceOrientation() }

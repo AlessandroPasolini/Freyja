@@ -84,6 +84,9 @@ nonisolated enum CameraMotionTokens {
     static let microphoneWarningDuration: Duration = .seconds(3)
     /// Tiempo que se ve el nombre de la proporción tras elegirla.
     static let aspectRatioLabelDuration: Duration = .seconds(1.6)
+    /// Del borde superior de la toma, o del área segura si la toma llega más arriba (la Dynamic Island), al nombre de la
+    /// proporción, en puntos de diseño.
+    static let aspectRatioLabelTopMargin: CGFloat = 15
     /// Líneas de la cuadrícula: blancas y semitransparentes, de un punto de vista de grosor.
     static let gridLineOpacity = 0.45
     static let gridLineWidth: CGFloat = 1

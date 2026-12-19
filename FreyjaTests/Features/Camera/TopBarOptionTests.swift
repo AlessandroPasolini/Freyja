@@ -144,3 +144,23 @@ struct TopBarOptionTests {
         #expect(model.sceneState(at: clock.now + CameraMotionTokens.recordButtonCrossfade.duration).recordButtonAmount == 1)
     }
 }
+
+/// El nombre de la proporción queda bajo la Dynamic Island aunque la toma suba hasta detrás de ella.
+@MainActor
+@Suite("Nombre de la proporción")
+struct AspectRatioLabelPlacementTests {
+    @Test func theLabelStaysBelowTheSafeAreaWhenTheFrameReachesTheTop() {
+        let scale: CGFloat = 393 / CameraStyleSheet.canvasSize.width
+        let margin = CameraMotionTokens.aspectRatioLabelTopMargin * scale
+        // iPhone 16: 59 pt de área segura arriba. 2,59:1 llega casi al borde del lienzo
+        let tall = CaptureFrameGeometry.frame(longToShort: AspectRatioOption.cinerama.longToShort)
+        let top = AspectRatioLabel.top(captureFrameMinY: tall.minY, scale: scale, safeAreaTop: 59)
+        #expect(top >= 59 + margin - 1e-9)
+        // Con la toma por debajo del área segura manda el borde de la toma, como antes
+        let document = CaptureFrameGeometry.documentFrame
+        #expect(AspectRatioLabel.top(captureFrameMinY: document.minY, scale: scale, safeAreaTop: 59)
+                == max(document.minY * scale, 59) + margin)
+        // Sin isla ni muesca, solo el margen bajo la toma
+        #expect(AspectRatioLabel.top(captureFrameMinY: tall.minY, scale: scale, safeAreaTop: 0) == tall.minY * scale + margin)
+    }
+}
