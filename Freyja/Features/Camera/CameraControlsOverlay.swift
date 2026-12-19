@@ -15,6 +15,8 @@ struct CameraControlsOverlay: View {
     /// a reposo, y con él se cierra el gesto en el modelo. Sin esto, el siguiente pellizco partía de un zoom antiguo.
     @GestureState private var isPinching = false
     @GestureState private var isDraggingZoomDial = false
+    /// Si el gesto de la hoja termina sin `onEnded` (cancelado), el modelo lo da por soltado.
+    @GestureState private var isDraggingSheet = false
     /// Aviso de grabación sin sonido; guarda el número de aviso para que uno nuevo reinicie la cuenta.
     @State private var shownMicrophoneWarning: Int?
 
@@ -362,6 +364,10 @@ struct CameraControlsOverlay: View {
             settingsScrollIndicator
             profilePicker(above: panel)
         }
+        .onChange(of: isDraggingSheet) { _, isDragging in
+            // En la siguiente vuelta: si el gesto terminó con normalidad, `onEnded` ya lo asentó con su inercia
+            if !isDragging { DispatchQueue.main.async { model.sheetDragCancelled() } }
+        }
         .accessibilityScrollAction { edge in
             // Pasar a la fila siguiente o volver a la anterior; las opciones fuera de la ventana siguen accesibles
             switch edge {
@@ -429,8 +435,12 @@ struct CameraControlsOverlay: View {
             .accessibilityAction { model.hideSettingsSheet() }
     }
 
+    /// En coordenadas de la pantalla: las opciones a las que va pegado el gesto se mueven con el propio desplazamiento, y
+    /// en sus coordenadas locales la traslación del dedo se encogía y estiraba con cada fotograma (el temblor al
+    /// desplazar o bajar la hoja con el dedo apoyado).
     private var sheetDrag: some Gesture {
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .updating($isDraggingSheet) { _, isDragging, _ in isDragging = true }
             .onChanged { value in model.sheetDragChanged(translationY: value.translation.height / scale) }
             .onEnded { value in model.sheetDragEnded(predictedTranslationY: value.predictedEndTranslation.height / scale) }
     }
@@ -444,9 +454,10 @@ struct CameraControlsOverlay: View {
         let isOn = model.settingsOptionsOn[index]
         return Button { model.toggleOption(index) } label: { hitArea(size: frame.size) }
             .buttonStyle(PressReportingButtonStyle { isPressed in model.setOptionPressed(isPressed, index: index) })
-            // Arrastrar sobre una opción también desplaza las filas o baja la hoja
+            // Arrastrar sobre una opción también desplaza las filas o baja la hoja. Mientras el dedo arrastra, la opción
+            // que sale de la ventana sigue recibiendo el gesto: si dejara de hacerlo, el sistema lo cancelaría a medias
             .simultaneousGesture(sheetDrag)
-            .allowsHitTesting(isInView)
+            .allowsHitTesting(isInView || isDraggingSheet)
             .position(position(of: frame))
             .accessibilityLabel(Text(verbatim: sheetOption?.title ?? ""))
             .accessibilityValue(isToggle ? (isOn ? Text("Activado") : Text("Desactivado")) : Text(verbatim: ""))
