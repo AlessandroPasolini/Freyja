@@ -307,7 +307,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         let start = dialDragStartZoom ?? Double(zoomFactor)
         dialDragStartZoom = start
         showZoomDial()
-        let degrees = Double(translationX) / LensDialGeometry.dragRadius(track: CameraStyleSheet.lensDialTrack) * 180 / .pi
+        let degrees = Double(translationX) / ZoomDialMetrics.dragRadius * 180 / .pi
         setZoom(ZoomDialScale.zoom(from: start, turnedRightBy: degrees))
     }
 

@@ -104,20 +104,42 @@ nonisolated enum ZoomDialScale {
     }
 }
 
-/// Tamaños de la escala del zoom, en puntos de diseño, tomados del diseño v2 (MainZoom): la escala se dibuja sobre la pista
-/// de la cúpula del v1, pero sus marcas y textos miden lo que miden en el v2, que manda donde difieren. Antes se usaban la
-/// marca y el texto de la cúpula del v1, unas 1,6 y 1,9 veces más pequeños.
+/// Geometría de la rueda del zoom, en puntos de diseño, tomada del diseño v2 (MainZoom), que sustituye a la cúpula del v1:
+/// un círculo del que cuelgan las marcas, con los textos a lo largo del radio. Con giro 0 reproduce el documento.
 nonisolated enum ZoomDialMetrics {
     private typealias Zoom = DesignV2StyleSheet.Zoom
 
+    /// El círculo de la rueda; solo se ve la parte que queda por encima de la barra inferior.
+    static var wheelFrame: CGRect { Zoom.wheel.frame }
+    static var wheelCenter: CGPoint { CGPoint(x: Zoom.wheel.frame.midX, y: Zoom.wheel.frame.midY) }
+    /// Opacidad del negro que oscurece la rueda.
+    static var wheelTintOpacity: CGFloat { CGFloat(Zoom.wheel.opacity) }
     /// Largo de las marcas de las lentes y de la marca fija del centro.
     static var tickLength: CGFloat { Zoom.centerTick.frame.height }
+    /// Distancia del centro de la rueda al extremo exterior de las marcas.
+    static var tickOuterRadius: CGFloat { wheelCenter.y - Zoom.centerTick.frame.minY }
+    /// Distancia del centro de la rueda al principio (lado exterior) de los factores.
+    static var factorOuterRadius: CGFloat { wheelCenter.y - Zoom.currentFactorLabel.frame.minY }
     /// Altura de mayúscula del factor (las lentes y la lectura actual): el texto va girado, así que es el ancho de su caja.
     static var factorCapHeight: CGFloat { Zoom.currentFactorLabel.frame.width }
     /// Altura de mayúscula de la focal de la lectura actual.
     static var focalCapHeight: CGFloat { Zoom.currentFocalLabel.frame.width }
-    /// Del extremo exterior de la marca del centro al principio del factor, a lo largo del radio.
-    static var factorOffset: CGFloat { Zoom.currentFactorLabel.frame.minY - Zoom.centerTick.frame.minY }
     /// Hueco entre el final del factor y el principio de la focal, a lo largo del radio.
     static var focalGap: CGFloat { Zoom.currentFocalLabel.frame.minY - Zoom.currentFactorLabel.frame.maxY }
+
+    /// Punto a `radius` del centro de la rueda en el ángulo dado (grados, positivo hacia la izquierda; 0 arriba).
+    static func point(atDegrees angle: Double, radius: CGFloat) -> CGPoint {
+        let radians = angle * .pi / 180
+        return CGPoint(x: wheelCenter.x - radius * CGFloat(sin(radians)), y: wheelCenter.y - radius * CGFloat(cos(radians)))
+    }
+
+    /// Ángulo al que el extremo exterior de las marcas llega a `edgeY` (el borde superior de la barra inferior): ahí la
+    /// escala ha terminado de desvanecerse.
+    static func fadeEndDegrees(visibleUpTo edgeY: CGFloat) -> Double {
+        let cosine = min(max(Double((wheelCenter.y - edgeY) / tickOuterRadius), -1), 1)
+        return acos(cosine) * 180 / .pi
+    }
+
+    /// Radio sobre el que un arrastre horizontal se convierte en giro, para que la escala siga al dedo: el de las marcas.
+    static var dragRadius: Double { Double(tickOuterRadius) }
 }

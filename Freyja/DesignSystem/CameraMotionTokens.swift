@@ -34,6 +34,8 @@ nonisolated enum CameraMotionTokens {
     static let zoomDialMinorTickOpacity: CGFloat = 0.55
     /// Alrededor de la marca del centro el valor actual sustituye a los textos de las lentes, que se desvanecen.
     static let zoomDialCenterClearDegrees = 9.0
+    /// La rueda del zoom se desvanece a lo largo de estos grados antes de que sus marcas toquen la barra inferior.
+    static let zoomDialFadeDegrees = 14.0
     /// La escala sube desde detrás de la barra inferior al empezar a hacer zoom y se recoge cuando deja de usarse.
     static let dialAppear = MotionCurve(duration: 0.32, x1: 0.05, y1: 0.7, x2: 0.1, y2: 1.0)
     static let dialDisappear = MotionCurve(duration: 0.26, x1: 0.3, y1: 0.0, x2: 0.8, y2: 0.15)

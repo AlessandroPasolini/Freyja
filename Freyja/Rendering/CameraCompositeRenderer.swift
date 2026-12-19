@@ -68,10 +68,13 @@ nonisolated final class CameraCompositeRenderer {
         if let customFrame {
             (opaqueKeep, clipKeep) = scene.barKeeps(for: customFrame)
         }
+        // Con la escala del zoom (diseño v2) la cúpula del v1 da paso al círculo de la rueda, con el mismo cristal
+        let usesZoomWheel = state.zoomDial != nil
         if state.isDialVisible {
-            opaqueKeep = CompositeKernels.multiplyByInverseCoverage(opaqueKeep, coverage: dial.place(scene.rasterizer.coverage(.lensDialDome)), scale: 1)
-            clipKeep = CompositeKernels.multiplyByInverseCoverage(clipKeep, coverage: dial.place(scene.rasterizer.coverage(.lensDialDomeClip)),
-                                                                  scale: scene.domeClipAlpha)
+            let dome = usesZoomWheel ? scene.zoomWheelCoverage : scene.rasterizer.coverage(.lensDialDome)
+            let domeClip = usesZoomWheel ? scene.zoomWheelCoverage : scene.rasterizer.coverage(.lensDialDomeClip)
+            opaqueKeep = CompositeKernels.multiplyByInverseCoverage(opaqueKeep, coverage: dial.place(dome), scale: 1)
+            clipKeep = CompositeKernels.multiplyByInverseCoverage(clipKeep, coverage: dial.place(domeClip), scale: scene.domeClipAlpha)
         }
         let exposureFactor = CGFloat(pow(2.0, Double(sheet.frostedPanels.sourceExposureEV)))
         let frosted = CompositeKernels.scalePremultiplied(
@@ -80,8 +83,13 @@ nonisolated final class CameraCompositeRenderer {
         var output = CompositeKernels.frostedComposite(background: background.cropped(to: canvas), frosted: frosted,
                                                        opaqueKeep: opaqueKeep, clipKeep: clipKeep, extent: canvas)
 
-        // 2. Luz de la cúpula: desenfoque completo + exposición + foco, que se desplaza con el selector
-        if state.isDialVisible {
+        // 2. Luz de la cúpula: desenfoque completo + exposición + foco, que se desplaza con el selector. La rueda del v2,
+        // en cambio, se oscurece con su negro translúcido
+        if state.isDialVisible, usesZoomWheel {
+            let black = CIImage(color: .black).cropped(to: canvas)
+            output = CompositeKernels.mixByCoverage(below: output, above: black, coverage: dial.place(scene.zoomWheelCoverage),
+                                                    scale: ZoomDialMetrics.wheelTintOpacity)
+        } else if state.isDialVisible {
             let light = sheet.lensDialLight
             let mask = dial.place(scene.rasterizer.coverage(light.mask))
             let blurred = output.applyingGaussianBlur(sigma: Double(light.sigma * scale)).cropped(to: mask.extent)
@@ -314,34 +322,37 @@ nonisolated final class CameraCompositeRenderer {
     /// documento, el factor de cada lente a lo largo del radio, la marca fija del centro y la lectura actual en amarillo
     /// (diseño v2, MainZoom). La escala gira bajo la marca del centro según el zoom.
     private func composeZoomDial(_ zoomDial: ZoomDialState, over base: CIImage, scene: PreparedScene, dial: DialFrame) -> CIImage {
-        let track = CameraStyleSheet.lensDialTrack
         let space = scene.space
-        let domeCoverage = dial.place(scene.rasterizer.coverage(.lensDialDomeClip), applyingOpacity: false)
+        let wheelCoverage = dial.place(scene.zoomWheelCoverage, applyingOpacity: false)
         let tickBounds = CameraShapes[.lensTickCenter].bounds
-        let tickRest = space.pixelPoint(fromDesign: track.tick.restCenter)
-        // Extremo exterior de la marca: las marcas (al largo del v2) cuelgan de él y las cortas se acortan hacia dentro
-        let tickOuterY = space.pixelPoint(fromDesign: CGPoint(x: tickBounds.midX, y: tickBounds.minY)).y
+        // Las marcas se hornean en el sitio de la marca del documento: se colocan desde su extremo exterior
+        let tickAnchor = space.pixelPoint(fromDesign: CGPoint(x: tickBounds.midX, y: tickBounds.minY))
+        let fadeEnd = ZoomDialMetrics.fadeEndDegrees(visibleUpTo: CameraShapes[.frostedBarBottom].bounds.minY)
+        let fadeStart = fadeEnd - CameraMotionTokens.zoomDialFadeDegrees
         var output = base
 
         func visibility(atDegrees angle: Double) -> Double {
-            1 - Smoothstep.unit((abs(angle) - CameraMotionTokens.dialFadeStartDegrees)
-                / (CameraMotionTokens.dialFadeEndDegrees - CameraMotionTokens.dialFadeStartDegrees))
+            1 - Smoothstep.unit((abs(angle) - fadeStart) / (fadeEnd - fadeStart))
         }
         func draw(_ image: CIImage, transform: CGAffineTransform, opacity: Double) {
             let placed = image.transformed(by: transform.concatenating(dial.transform))
             let faded = CompositeKernels.scaleOpacity(placed, by: CGFloat(opacity) * dial.opacity)
-            let clipped = CompositeKernels.maskByCoverage(faded, coverage: domeCoverage).cropped(to: scene.dialVisibleRect)
+            let clipped = CompositeKernels.maskByCoverage(faded, coverage: wheelCoverage).cropped(to: scene.dialVisibleRect)
             output = CompositeKernels.sourceOver(base: output, layer: clipped)
         }
-        /// Un texto radial que empieza `inset` puntos más hacia dentro que el factor del diseño v2: a `factorOffset` del
-        /// extremo exterior de la marca de ese ángulo.
+        /// Una marca que cuelga del radio de las marcas, acortada a `length` con el extremo exterior fijo.
+        func drawTick(_ image: CIImage, atDegrees angle: Double, length: CGFloat, opacity: Double) {
+            let target = space.pixelPoint(fromDesign: ZoomDialMetrics.point(atDegrees: angle, radius: ZoomDialMetrics.tickOuterRadius))
+            draw(image, transform: CGAffineTransform(translationX: -tickAnchor.x, y: -tickAnchor.y)
+                .concatenating(CGAffineTransform(scaleX: 1, y: length))
+                .concatenating(CGAffineTransform(rotationAngle: angle * .pi / 180))
+                .concatenating(CGAffineTransform(translationX: target.x, y: target.y)), opacity: opacity)
+        }
+        /// Un texto radial que empieza `inset` puntos más hacia dentro que el factor del documento.
         func drawText(_ text: PreparedScene.ZoomDialText, atDegrees angle: Double, inset: CGFloat, opacity: Double) {
-            let radians = angle * .pi / 180
-            let tickCenter = LensDialGeometry.center(of: .tick, atDegrees: angle, track: track)
-            let distance = tickBounds.height / 2 - ZoomDialMetrics.factorOffset - inset
-            let start = CGPoint(x: tickCenter.x - distance * sin(radians), y: tickCenter.y - distance * cos(radians))
+            let start = ZoomDialMetrics.point(atDegrees: angle, radius: ZoomDialMetrics.factorOuterRadius - inset)
             let target = space.pixelPoint(fromDesign: start)
-            draw(text.image, transform: CGAffineTransform(rotationAngle: radians)
+            draw(text.image, transform: CGAffineTransform(rotationAngle: angle * .pi / 180)
                 .concatenating(CGAffineTransform(translationX: target.x, y: target.y)), opacity: opacity)
         }
 
@@ -356,20 +367,12 @@ nonisolated final class CameraCompositeRenderer {
             guard fade > 0.001 else { continue }
             let isLens = mark.kind == .lens
             let length = isLens ? 1 : CameraMotionTokens.zoomDialMinorTickLength
-            let target = space.pixelPoint(fromDesign: LensDialGeometry.center(of: .tick, atDegrees: angle, track: track))
-            // Acortar a lo largo del radio con el extremo exterior fijo y girar con la escala
-            let transform = CGAffineTransform(translationX: -tickRest.x, y: -tickOuterY)
-                .concatenating(CGAffineTransform(scaleX: 1, y: length))
-                .concatenating(CGAffineTransform(translationX: 0, y: tickOuterY - tickRest.y))
-                .concatenating(CGAffineTransform(rotationAngle: angle * .pi / 180))
-                .concatenating(CGAffineTransform(translationX: target.x, y: target.y))
-            draw(scene.zoomDialTick, transform: transform, opacity: fade * (isLens ? 1 : CameraMotionTokens.zoomDialMinorTickOpacity))
+            drawTick(scene.zoomDialTick, atDegrees: angle, length: length,
+                     opacity: fade * (isLens ? 1 : CameraMotionTokens.zoomDialMinorTickOpacity))
         }
 
         // Marca fija del centro, en amarillo y entera, por encima de la marca de la escala que pase por debajo
-        let centerTarget = space.pixelPoint(fromDesign: LensDialGeometry.center(of: .tick, atDegrees: 0, track: track))
-        draw(scene.zoomDialCenterTick, transform: CGAffineTransform(translationX: centerTarget.x - tickRest.x, y: centerTarget.y - tickRest.y),
-             opacity: 1)
+        drawTick(scene.zoomDialCenterTick, atDegrees: 0, length: 1, opacity: 1)
 
         // Factores de las lentes y del zoom máximo, con su «×» como en el diseño v2; se apartan del centro para dejar sitio
         // a la lectura actual

@@ -76,6 +76,8 @@ nonisolated final class PreparedScene: @unchecked Sendable {
     /// extremo exterior. La amarilla es la marca fija del centro.
     let zoomDialTick: CIImage
     let zoomDialCenterTick: CIImage
+    /// El círculo de la rueda del zoom: recorta su escala y lleva el cristal y el oscurecido de la rueda.
+    let zoomWheelCoverage: CIImage
     let dialLabel: CIImage
     /// Receta de los textos del selector: la escala del zoom escribe sus textos con ella.
     let dialLabelToken: StyledLayerToken
@@ -141,6 +143,8 @@ nonisolated final class PreparedScene: @unchecked Sendable {
                         pivot: CGPoint(x: center.x.rounded(), y: center.y.rounded()))
         }
         dialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken))
+        zoomWheelCoverage = shapeRasterizer.coverage(of: CGPath(ellipseIn: ZoomDialMetrics.wheelFrame, transform: nil),
+                                                     named: "rueda del zoom")
         let zoomTickCoverage = PreparedScene.zoomDialTickCoverage(rasterizer: shapeRasterizer)
         zoomDialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken, coverage: zoomTickCoverage))
         zoomDialCenterTick = layerFactory.bake(layerFactory.flattenedNormalLayer(

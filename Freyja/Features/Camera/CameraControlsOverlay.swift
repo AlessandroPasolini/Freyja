@@ -165,10 +165,12 @@ struct CameraControlsOverlay: View {
         return model.isRecording ? String(localized: "Detener grabación") : String(localized: "Grabar vídeo")
     }
 
-    /// La cúpula del selector: arrastrar a los lados gira la escala del zoom. Para VoiceOver es un control ajustable que
-    /// salta de lente en lente.
+    /// La parte visible de la rueda del zoom (diseño v2), del borde superior del círculo a la barra inferior: arrastrar a
+    /// los lados la gira. Para VoiceOver es un control ajustable que salta de lente en lente.
     private var zoomDialArea: some View {
-        let dome = CameraShapes[.lensDialDome].bounds
+        let wheel = ZoomDialMetrics.wheelFrame
+        let barTop = CameraShapes[.frostedBarBottom].bounds.minY
+        let dome = CGRect(x: wheel.minX, y: wheel.minY, width: wheel.width, height: barTop - wheel.minY)
         let zoom = Double(model.zoomFactor)
         let value = "\(ZoomDialScale.factorText(zoom, showsTimes: true)), \(ZoomDialScale.focalText(model.lensLayout.focalLength(atZoom: zoom)))"
         return Color.clear

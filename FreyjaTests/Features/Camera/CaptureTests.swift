@@ -111,7 +111,7 @@ struct CaptureTests {
         let (model, _) = makeInteractionModel()
         let capture = RecordingCapture()
         model.capture = capture
-        let radius = LensDialGeometry.dragRadius(track: CameraStyleSheet.lensDialTrack)
+        let radius = ZoomDialMetrics.dragRadius
         let pointsPerDegree = radius * .pi / 180
         // Una duplicación hacia la izquierda: de 1× a 2×, con el toque de la lente al llegar
         model.zoomDialDragChanged(translationX: CGFloat(-CameraMotionTokens.zoomDialDegreesPerDoubling * pointsPerDegree))
