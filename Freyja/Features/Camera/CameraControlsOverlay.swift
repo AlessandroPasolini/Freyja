@@ -357,6 +357,7 @@ struct CameraControlsOverlay: View {
             ForEach(SettingsSheetOption.allCases, id: \.self) { option in
                 optionButton(option.rawValue)
             }
+            settingsScrollIndicator
             profilePicker(above: panel)
         }
         .accessibilityScrollAction { edge in
@@ -392,6 +393,26 @@ struct CameraControlsOverlay: View {
         .accessibilityLabel(Text("Perfil"))
         .position(position(of: frame))
         .transition(.opacity)
+    }
+
+    /// Solo mientras las opciones se desplazan: sigue al dedo sin animación y, al soltar, se asienta con la hoja. Aparecer
+    /// y desaparecer son fundidos, así que no cambia con «Reducir movimiento» salvo el asentamiento, que es inmediato.
+    @ViewBuilder private var settingsScrollIndicator: some View {
+        if let frame = SettingsSheetLayout.scrollIndicator(optionCount: SettingsSheetOption.allCases.count,
+                                                           scroll: model.settingsScrollOffset) {
+            let isShown = model.isSettingsScrollIndicatorShown
+            Capsule()
+                .fill(.white.opacity(CameraMotionTokens.settingsScrollIndicatorOpacity))
+                .frame(width: frame.width * scale, height: frame.height * scale)
+                .position(position(of: frame))
+                .animation(model.isSettingsScrollDragging || reduceMotion ? nil : .motion(CameraMotionTokens.sheetSettle),
+                           value: model.settingsScrollOffset)
+                .opacity(isShown ? 1 : 0)
+                .animation(.motion(isShown ? CameraMotionTokens.settingsScrollIndicatorAppear
+                                           : CameraMotionTokens.settingsScrollIndicatorDisappear), value: isShown)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private var grabber: some View {

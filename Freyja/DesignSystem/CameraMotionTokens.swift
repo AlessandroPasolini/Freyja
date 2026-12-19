@@ -148,6 +148,20 @@ nonisolated enum CameraMotionTokens {
     /// Fracción del arrastre hacia arriba que se aplica: la hoja ya está en su tope.
     static let sheetRubberBand = 0.12
 
+    /// Indicador de desplazamiento de la hoja (decisión del autor, 19/12/2026): cápsula fina, como la de iOS, que solo se
+    /// ve mientras las opciones se desplazan. El .pxd no lo dibuja; las medidas son de diseño (720 pt de ancho).
+    static let settingsScrollIndicatorWidth: CGFloat = 6
+    /// Separación desde el borde derecho de la hoja y desde los extremos de la ventana de opciones.
+    static let settingsScrollIndicatorInset: CGFloat = 14
+    /// Largo mínimo, para que siga viéndose con muchas filas o al estirar más allá de un extremo.
+    static let settingsScrollIndicatorMinimumLength: CGFloat = 40
+    /// Blanco de baja opacidad: no es un interruptor, así que nunca va en amarillo.
+    static let settingsScrollIndicatorOpacity = 0.35
+    static let settingsScrollIndicatorAppear = MotionCurve(duration: 0.15, x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0)
+    static let settingsScrollIndicatorDisappear = MotionCurve(duration: 0.4, x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0)
+    /// Pausa en reposo, después de asentarse, antes de que el indicador se desvanezca.
+    static let settingsScrollIndicatorIdleDelay: Duration = .seconds(0.8)
+
     static let optionPress = PressFeedbackToken(scale: 0.93, opacity: 1)
     static let optionToggle = MotionCurve(duration: 0.18, x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0)
     /// Opciones de la app en la hoja: el glifo usa la receta de los iconos de la barra superior (color y halo) y, encendido,

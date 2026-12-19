@@ -48,6 +48,10 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     private(set) var settingsOptionsOn = SettingsSheetOption.allCases.map(\.isOnByDefault)
     /// Hasta dónde llega el desplazamiento de las opciones de la hoja (para colocar sus botones), en puntos de diseño.
     private(set) var settingsScrollOffset: CGFloat = 0
+    /// El indicador de desplazamiento de la hoja: solo se ve mientras las opciones se desplazan y un momento después.
+    private(set) var isSettingsScrollIndicatorShown = false
+    /// El dedo mueve las opciones: el indicador lo sigue sin animación.
+    private(set) var isSettingsScrollDragging = false
     /// Popover «Ajustes de captura», que abre el botón izquierdo de la barra inferior.
     private(set) var isCaptureSettingsShown = false
     private(set) var captureSettings = CaptureSettings()
@@ -100,6 +104,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     @ObservationIgnored private var settingsScroll = AnimatedValue(0)
     /// Al empezar a desplazar las opciones, su desplazamiento de partida; `nil` si el arrastre mueve la hoja entera.
     @ObservationIgnored private var settingsScrollDragStart: CGFloat?
+    @ObservationIgnored private var settingsScrollIndicatorHideTask: Task<Void, Never>?
     @ObservationIgnored private var isSheetDismissArmed = false
     @ObservationIgnored private var hapticSequence = 0
 
@@ -483,6 +488,8 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         isSettingsSheetShown = false
         sheetDragStartPresentation = nil
         settingsScrollDragStart = nil
+        isSettingsScrollDragging = false
+        hideSettingsScrollIndicator()
         optionPressAmounts = [:]
         animateSheet(to: 0, motion: CameraMotionTokens.sheetDisappear)
     }
@@ -494,6 +501,8 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         if sheetDragStartPresentation == nil, settingsScrollDragStart == nil, maximumSettingsScroll > 0,
            translationY < 0 || settingsScrollOffset > 0 {
             settingsScrollDragStart = settingsScrollOffset
+            isSettingsScrollDragging = true
+            showSettingsScrollIndicator()
         }
         if let start = settingsScrollDragStart {
             var offset = start - translationY
@@ -524,6 +533,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     func sheetDragEnded(predictedTranslationY: CGFloat) {
         if let start = settingsScrollDragStart {
             settingsScrollDragStart = nil
+            isSettingsScrollDragging = false
             // Se asienta en una fila entera, la más cercana a donde iba el gesto
             let pitch = SettingsSheetLayout.rowPitch
             let projected = start - predictedTranslationY
@@ -563,6 +573,28 @@ final class CameraInteractionModel: CameraSceneStateProvider {
             settingsScroll.animate(to: Double(target), at: clock(), motion: CameraMotionTokens.sheetSettle)
         }
         settingsScrollOffset = target
+        showSettingsScrollIndicator()
+        // Se desvanece tras asentarse y una pausa en reposo
+        let settle = reduceMotion ? Duration.zero : .seconds(CameraMotionTokens.sheetSettle.duration)
+        settingsScrollIndicatorHideTask = Task { [weak self] in
+            try? await Task.sleep(for: settle + CameraMotionTokens.settingsScrollIndicatorIdleDelay)
+            guard !Task.isCancelled, let self else { return }
+            hideSettingsScrollIndicator()
+        }
+    }
+
+    private func showSettingsScrollIndicator() {
+        settingsScrollIndicatorHideTask?.cancel()
+        settingsScrollIndicatorHideTask = nil
+        isSettingsScrollIndicatorShown = true
+    }
+
+    /// Lo llama la pausa en reposo; mientras el dedo desplaza las opciones, el indicador se queda.
+    func hideSettingsScrollIndicator() {
+        settingsScrollIndicatorHideTask?.cancel()
+        settingsScrollIndicatorHideTask = nil
+        guard !isSettingsScrollDragging else { return }
+        isSettingsScrollIndicatorShown = false
     }
 
     func setOptionPressed(_ isPressed: Bool, index: Int) {

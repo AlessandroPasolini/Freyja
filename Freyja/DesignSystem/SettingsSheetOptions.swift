@@ -107,5 +107,20 @@ nonisolated enum SettingsSheetLayout {
             .offsetBy(dx: 0, dy: rowShift(of: index) - scroll)
     }
 
+    /// Indicador de desplazamiento para `optionCount` opciones desplazadas `scroll` puntos: largo proporcional a la parte
+    /// visible y posición según el desplazamiento, en el borde derecho de la hoja. `nil` si todas caben sin desplazar.
+    static func scrollIndicator(optionCount: Int, scroll: CGFloat) -> CGRect? {
+        let maximum = maximumScroll(optionCount: optionCount)
+        guard maximum > 0 else { return nil }
+        let tokens = CameraMotionTokens.self
+        let panel = CameraShapes[SettingsSheetStyleSheet.panel.shape].bounds
+        let track = viewport.insetBy(dx: 0, dy: tokens.settingsScrollIndicatorInset)
+        let length = max(track.height * viewport.height / (viewport.height + maximum), tokens.settingsScrollIndicatorMinimumLength)
+        let progress = min(max(scroll / maximum, 0), 1)
+        return CGRect(x: panel.maxX - tokens.settingsScrollIndicatorInset - tokens.settingsScrollIndicatorWidth,
+                      y: track.minY + (track.height - length) * progress,
+                      width: tokens.settingsScrollIndicatorWidth, height: length)
+    }
+
     private static func circle(_ recipe: SettingsOptionRecipe) -> CGRect { CameraShapes[recipe.circle.shape].bounds }
 }

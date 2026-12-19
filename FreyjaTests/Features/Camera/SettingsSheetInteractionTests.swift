@@ -104,6 +104,43 @@ struct SettingsSheetInteractionTests {
         #expect(model.scrollSettingsSheet(rows: 1))
     }
 
+    /// El indicador de desplazamiento solo se ve mientras las opciones se desplazan (decisión del autor, 19/12/2026).
+    @Test func theScrollIndicatorShowsOnlyWhileScrolling() {
+        let (model, _) = makeInteractionModel()
+        model.showSettingsSheet()
+        #expect(!model.isSettingsScrollIndicatorShown, "en reposo no se ve")
+        let pitch = SettingsSheetLayout.rowPitch
+        model.sheetDragChanged(translationY: -pitch / 2)
+        #expect(model.isSettingsScrollIndicatorShown, "aparece al desplazar")
+        model.hideSettingsScrollIndicator()
+        #expect(model.isSettingsScrollIndicatorShown, "con el dedo encima se queda")
+        model.sheetDragEnded(predictedTranslationY: -pitch)
+        #expect(model.isSettingsScrollIndicatorShown, "sigue mientras se asienta")
+        model.hideSettingsScrollIndicator()
+        #expect(!model.isSettingsScrollIndicatorShown, "desaparece tras la pausa en reposo")
+        model.scrollSettingsSheet(rows: -1)
+        #expect(model.isSettingsScrollIndicatorShown, "VoiceOver también lo muestra al pasar de fila")
+        model.hideSettingsSheet()
+        #expect(!model.isSettingsScrollIndicatorShown, "se va con la hoja")
+    }
+
+    @Test func theScrollIndicatorFollowsTheScrollAndDoesNotExistWithNineOptionsOrFewer() {
+        #expect(SettingsSheetLayout.scrollIndicator(optionCount: SettingsSheetLayout.documentOptionCount, scroll: 0) == nil)
+        #expect(SettingsSheetLayout.scrollIndicator(optionCount: 4, scroll: 0) == nil)
+        let count = SettingsSheetOption.allCases.count
+        let maximum = SettingsSheetLayout.maximumScroll(optionCount: count)
+        guard let top = SettingsSheetLayout.scrollIndicator(optionCount: count, scroll: 0),
+              let bottom = SettingsSheetLayout.scrollIndicator(optionCount: count, scroll: maximum) else {
+            Issue.record("con diez opciones hay indicador")
+            return
+        }
+        let viewport = SettingsSheetLayout.viewport
+        #expect(top.minY > viewport.minY && bottom.maxY < viewport.maxY, "dentro de la ventana de opciones")
+        #expect(abs(top.height - bottom.height) < 1e-9 && top.height < viewport.height)
+        #expect(bottom.minY > top.minY, "baja con el desplazamiento")
+        #expect(top.maxX < CameraShapes[SettingsSheetStyleSheet.panel.shape].bounds.maxX, "dentro de la hoja")
+    }
+
     @Test func togglesTurnYellowWhenOnAndWhiteWhenOff() {
         let (model, clock) = makeInteractionModel()
         model.showSettingsSheet()
