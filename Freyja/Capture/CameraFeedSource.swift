@@ -58,6 +58,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     private let photoQueue = DispatchQueue(label: "camera.photos", qos: .userInitiated)
     private let frameLock = NSLock()
     private var latestFrame: CIImage?
+    private var latestFrameSerial: UInt64 = 0
     /// Fotos en curso, por `uniqueID` de sus ajustes: la imagen y el vídeo de la Live Photo llegan por separado.
     private let pendingLock = NSLock()
     private var pendingPhotos: [Int64: PendingPhoto] = [:]
@@ -298,6 +299,8 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
 
     // MARK: - Delegados de AVFoundation
 
+    var frameSerial: UInt64? { frameLock.withLock { latestFrameSerial } }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output is AVCaptureAudioDataOutput {
             recorder?.appendAudio(sampleBuffer)
@@ -307,6 +310,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         frameLock.lock()
         latestFrame = image
+        latestFrameSerial &+= 1
         frameLock.unlock()
         recorder?.appendVideo(sampleBuffer)
     }

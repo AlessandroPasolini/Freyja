@@ -10,4 +10,6 @@ extension Tag {
     @Tag static var designTokens: Self
     /// Curvas temporales y valores animados.
     @Tag static var motion: Self
+    /// Banco de la fase 2: fidelidad y tiempo de GPU con cada optimización. Lento; imprime una tabla.
+    @Tag static var benchmark: Self
 }

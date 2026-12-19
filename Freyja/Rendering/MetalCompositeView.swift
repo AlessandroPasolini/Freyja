@@ -168,6 +168,16 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         var histogramSampled: (@Sendable (Histogram) -> Void)?
     }
 
+    /// Lo que se compuso en el último fotograma presentado, para saltar los que no cambiarían nada
+    /// (`RenderOptimizations.rendersOnlyOnChange`). Solo en el hilo de render.
+    private struct PresentedFrame: Equatable {
+        var state: CameraSceneState
+        var drawableSize: CGSize
+        var backgroundSerial: UInt64
+        var galleryPhotoIdentifier: String?
+    }
+    private var lastPresentedFrame: PresentedFrame?
+
     private let lock = NSLock()
     private var shared = Shared()
     private let commandQueue: MTLCommandQueue
@@ -184,7 +194,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         }
         self.device = device
         commandQueue = queue
-        renderer = CameraCompositeRenderer(device: device)
+        renderer = CameraCompositeRenderer(device: device, optimizations: .fromDefaults())
         histogramSampler = HistogramSampler(context: renderer.liveContext, commandQueue: queue)
         // El fotograma no espera a ningún horneado: la escena y los símbolos de la app se preparan aparte
         let bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
@@ -293,6 +303,16 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         let space = DesignSpace(pixelsPerPoint: drawableSize.width / canvasSize.width, canvasSize: canvasSize)
         // Sin fotograma se compone igual sobre negro: la interfaz se ve desde el primer momento
         let captureFrame = state.captureFrame ?? CaptureFrameGeometry.documentFrame
+        let galleryPhoto = snapshot.galleryPhoto?.latestPhoto
+        var presented: PresentedFrame?
+        // Sin fuente, el fondo negro no cambia nunca (serie 0); una fuente que no sabe su serie se compone siempre
+        let backgroundSerial: UInt64? = snapshot.background == nil ? 0 : snapshot.background?.frameSerial
+        if renderer.optimizations.rendersOnlyOnChange, let serial = backgroundSerial {
+            presented = PresentedFrame(state: state, drawableSize: drawableSize, backgroundSerial: serial,
+                                       galleryPhotoIdentifier: galleryPhoto?.identifier)
+            // Nada cambió y el anterior salió completo: la pantalla ya muestra este fotograma
+            if presented == lastPresentedFrame, renderer.lastFrameIsComplete { return }
+        }
         let background = snapshot.background?.backgroundImage(for: space, captureFrame: captureFrame)
             ?? CIImage(color: .black).cropped(to: space.pixelExtent)
         if snapshot.wantsHistogram, let histogramSampled = snapshot.histogramSampled {
@@ -300,9 +320,9 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
                                     completion: histogramSampled)
         }
         let composite = RenderSignposts.interval("Componer") {
-            renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state,
-                             galleryPhoto: snapshot.galleryPhoto?.latestPhoto)
+            renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state, galleryPhoto: galleryPhoto)
         }
+        lastPresentedFrame = presented
 
         // El lienzo se ancla arriba; si la vista es más alta que 720:1560, el sobrante queda en negro
         let anchoredToTop = composite.transformed(by: CGAffineTransform(translationX: 0, y: drawableSize.height - space.pixelExtent.height))

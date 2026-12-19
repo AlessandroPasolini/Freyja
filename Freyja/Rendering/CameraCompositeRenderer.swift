@@ -14,6 +14,11 @@ nonisolated final class CameraCompositeRenderer {
     /// `nil`: lo que falta se hornea al pedirlo (pruebas, renders sueltos). Con cola, el render en vivo no espera: la escena
     /// y las capas de la app se hornean en ella y, mientras tanto, el fotograma sale sin ese elemento (o con el anterior).
     var bakeQueue: DispatchQueue?
+    /// Optimizaciones de la fase 2; apagadas salvo para medir (`RenderOptimizations`).
+    let optimizations: RenderOptimizations
+    /// Falso si el último fotograma salió sin algún elemento, o con el de antes, porque aún se horneaba: el siguiente
+    /// fotograma debe componerse aunque nada haya cambiado.
+    private(set) var lastFrameIsComplete = true
     private var preparedScene: PreparedScene?
     /// La escena que se está horneando en `bakeQueue` para ese tamaño.
     private var sceneInProgress: (space: DesignSpace, result: BakeResult<PreparedScene>)?
@@ -29,16 +34,18 @@ nonisolated final class CameraCompositeRenderer {
 
     private var bakeMode: BakeMode { bakeQueue.map { .inBackground($0) } ?? .immediately }
 
-    init(device: MTLDevice) {
-        context = Self.makeContext(device: device, name: "CameraComposite", cachesIntermediates: true)
-        liveContext = Self.makeContext(device: device, name: "CameraComposite.live", cachesIntermediates: false)
+    init(device: MTLDevice, optimizations: RenderOptimizations = .none) {
+        self.optimizations = optimizations
+        context = Self.makeContext(device: device, name: "CameraComposite", cachesIntermediates: true, workingFormat: .RGBAh)
+        liveContext = Self.makeContext(device: device, name: "CameraComposite.live", cachesIntermediates: false,
+                                       workingFormat: optimizations.usesReducedIntermediates ? .RGBA8 : .RGBAh)
     }
 
-    private static func makeContext(device: MTLDevice, name: String, cachesIntermediates: Bool) -> CIContext {
+    private static func makeContext(device: MTLDevice, name: String, cachesIntermediates: Bool, workingFormat: CIFormat) -> CIContext {
         CIContext(mtlDevice: device, options: [
             // Pixelmator compone y aplica efectos sobre sRGB codificado; extendido para admitir valores > 1 tras la exposición
             .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!,
-            .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue),
+            .workingFormat: NSNumber(value: workingFormat.rawValue),
             .cacheIntermediates: cachesIntermediates,
             .name: name,
         ])
@@ -48,7 +55,11 @@ nonisolated final class CameraCompositeRenderer {
     func compose(backgroundPlacedOnCanvas placedBackground: CIImage, space: DesignSpace, state: CameraSceneState,
                  galleryPhoto: GalleryPhoto? = nil) -> CIImage {
         // Solo pasa con `bakeQueue` y la escena aún en el horno: se ve la imagen de la cámara sin interfaz
-        guard let scene = scene(for: space) else { return placedBackground.cropped(to: space.pixelExtent) }
+        lastFrameIsComplete = true
+        guard let scene = scene(for: space) else {
+            lastFrameIsComplete = false
+            return placedBackground.cropped(to: space.pixelExtent)
+        }
         prewarmIfNeeded(scene, state: state)
         // El filtro elegido cambia la imagen de la cámara antes que nada: el cristal esmerilado desenfoca ya la imagen filtrada
         let background = state.previewFilter.coreImageName.map { placedBackground.applyingFilter($0) } ?? placedBackground
@@ -121,7 +132,12 @@ nonisolated final class CameraCompositeRenderer {
         let shutterPress = pressTransform(.shutter, state: state, space: space)
         output = CompositeKernels.sourceOver(base: output, layer: scene.shutterStack.transformed(by: shutterPress.transform))
         let clipCoverage = scene.rasterizer.coverage(sheet.shutter.clippedEffects.clipShape).transformed(by: shutterPress.transform)
-        let processed = scene.factory.apply(sheet.shutter.clippedEffects.effects, to: output).cropped(to: clipCoverage.extent)
+        // Con el recorte de la fase 2, los efectos reciben solo la zona del obturador más el alcance de sus desenfoques
+        let effectInput = optimizations.cropsShutterEffectInput
+            ? output.cropped(to: clipCoverage.extent.insetBy(dx: -Self.effectReach(sheet.shutter.clippedEffects.effects, space: space),
+                                                             dy: -Self.effectReach(sheet.shutter.clippedEffects.effects, space: space)))
+            : output
+        let processed = scene.factory.apply(sheet.shutter.clippedEffects.effects, to: effectInput).cropped(to: clipCoverage.extent)
         output = CompositeKernels.mixByCoverage(below: output, above: processed, coverage: clipCoverage)
         output = CompositeKernels.blendLayer(base: output, layer: scene.shutterVeil.image.transformed(by: shutterPress.transform),
                                              mode: scene.shutterVeil.mode, opacity: scene.shutterVeil.opacity)
@@ -178,7 +194,9 @@ nonisolated final class CameraCompositeRenderer {
         }
         // En modo vídeo el obturador pasa a ser el botón de grabar (grabar.pxd), con un fundido y oscurecido igual al pulsarlo
         let record = CGFloat(min(max(state.recordButtonAmount, 0), 1))
-        if record > 0.0001, let button = scene.recordButton(mode: bakeMode) {
+        let recordButton = record > 0.0001 ? scene.recordButton(mode: bakeMode) : nil
+        if record > 0.0001, recordButton == nil { lastFrameIsComplete = false }
+        if let button = recordButton {
             let region = button.extent
             let recordOutput = CompositeKernels.sourceOver(base: beforeShutter.cropped(to: region),
                                                            layer: CompositeKernels.darken(button, by: shutterPress.darkening))
@@ -511,6 +529,19 @@ nonisolated final class CameraCompositeRenderer {
         _ = scene.recordButton(mode: mode)
     }
 
+    /// Hasta dónde llega, en píxeles, lo que los desenfoques de `effects` toman de alrededor: 3,5 sigmas de cada uno, como el
+    /// margen con que `LayerImageFactory` recorta sus desenfoques, más un píxel por redondeo.
+    private static func effectReach(_ effects: [EffectToken], space: DesignSpace) -> CGFloat {
+        let sigmaPoints = effects.reduce(CGFloat(0)) { reach, effect in
+            switch effect {
+            case .bloom(let sigma, _), .gaussianBlur(let sigma): reach + sigma
+            case .tiltShift(let token): reach + token.maxSigma
+            default: reach
+            }
+        }
+        return ceil(sigmaPoints * space.pixelsPerPoint * 3.5) + 1
+    }
+
     /// El icono de la app ya horneado o, mientras se hornea, el último que se dibujó para ese icono y ese color.
     private func appIcon(_ icon: PreparedScene.Icon, symbol: String, color: RGBA?, scene: PreparedScene) -> CIImage? {
         let slot = "\(icon.owner)|\(color.map { "\($0.red),\($0.green),\($0.blue)" } ?? "document")"
@@ -518,6 +549,7 @@ nonisolated final class CameraCompositeRenderer {
             lastAppIcons[slot] = image
             return image
         }
+        lastFrameIsComplete = false
         return lastAppIcons[slot]
     }
 
@@ -528,6 +560,7 @@ nonisolated final class CameraCompositeRenderer {
             lastZoomDialTexts[slot] = text
             return text
         }
+        lastFrameIsComplete = false
         return lastZoomDialTexts[slot]
     }
 
@@ -553,6 +586,7 @@ nonisolated final class CameraCompositeRenderer {
             lastOptionContents[slot] = image
             return image
         }
+        lastFrameIsComplete = false
         return lastOptionContents[slot]
     }
 
