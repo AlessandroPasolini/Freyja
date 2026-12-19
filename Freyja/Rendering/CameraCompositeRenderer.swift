@@ -22,6 +22,8 @@ nonisolated final class CameraCompositeRenderer {
     /// (otro símbolo, otro texto) está en el horno.
     private var lastAppIcons: [String: CIImage] = [:]
     private var lastOptionContents: [String: CIImage] = [:]
+    private var lastZoomDialTexts: [String: PreparedScene.ZoomDialText] = [:]
+    private var hasPrewarmedZoomDial = false
     /// Miniatura horneada de la última foto recibida, por identificador; se descarta si cambia el tamaño del lienzo.
     private var galleryThumbnailCache: (identifier: String, image: CIImage)?
 
@@ -333,7 +335,7 @@ nonisolated final class CameraCompositeRenderer {
         }
         /// Un texto radial que empieza `inset` puntos más hacia dentro que el factor del diseño v2: a `factorOffset` del
         /// extremo exterior de la marca de ese ángulo.
-        func drawText(_ text: (image: CIImage, length: CGFloat), atDegrees angle: Double, inset: CGFloat, opacity: Double) {
+        func drawText(_ text: PreparedScene.ZoomDialText, atDegrees angle: Double, inset: CGFloat, opacity: Double) {
             let radians = angle * .pi / 180
             let tickCenter = LensDialGeometry.center(of: .tick, atDegrees: angle, track: track)
             let distance = tickBounds.height / 2 - ZoomDialMetrics.factorOffset - inset
@@ -378,16 +380,27 @@ nonisolated final class CameraCompositeRenderer {
             let angle = ZoomDialScale.angle(ofZoom: zoom, currentZoom: zoomDial.zoom)
             let fade = visibility(atDegrees: angle) * Smoothstep.unit((abs(angle) - clear / 2) / (clear / 2))
             guard fade > 0.001 else { continue }
-            let factor = scene.zoomDialText(ZoomDialScale.factorText(zoom, showsTimes: true), capHeight: capHeight, highlighted: false)
-            drawText(factor, atDegrees: angle, inset: 0, opacity: fade)
+            if let factor = zoomDialText("lens|\(zoom)", scene: scene, string: ZoomDialScale.factorText(zoom, showsTimes: true),
+                                         capHeight: capHeight, highlighted: false) {
+                drawText(factor, atDegrees: angle, inset: 0, opacity: fade)
+            }
         }
 
-        // Lectura actual en amarillo bajo la marca del centro: el factor y, más pequeña y tenue, la focal
-        let current = scene.zoomDialText(ZoomDialScale.factorText(zoomDial.zoom, showsTimes: true), capHeight: capHeight, highlighted: true)
-        drawText(current, atDegrees: 0, inset: 0, opacity: 1)
-        let currentFocal = scene.zoomDialText(ZoomDialScale.dialFocalText(layout.focalLength(atZoom: zoomDial.zoom)),
-                                              capHeight: focalCapHeight, highlighted: true)
-        drawText(currentFocal, atDegrees: 0, inset: current.length + gap, opacity: DesignV2StyleSheet.Zoom.currentFocalLabel.opacity)
+        // Lectura actual en amarillo bajo la marca del centro: el factor y, más pequeña y tenue, la focal. Mientras se
+        // hornea el texto de un zoom nuevo sigue el del anterior
+        if let current = zoomDialText("current", scene: scene, string: ZoomDialScale.factorText(zoomDial.zoom, showsTimes: true),
+                                      capHeight: capHeight, highlighted: true) {
+            drawText(current, atDegrees: 0, inset: 0, opacity: 1)
+            if let currentFocal = zoomDialText("focal", scene: scene,
+                                               string: ZoomDialScale.dialFocalText(layout.focalLength(atZoom: zoomDial.zoom)),
+                                               capHeight: focalCapHeight, highlighted: true) {
+                drawText(currentFocal, atDegrees: 0, inset: current.length + gap, opacity: DesignV2StyleSheet.Zoom.currentFocalLabel.opacity)
+            }
+        }
+        if let bakeQueue, !hasPrewarmedZoomDial {
+            hasPrewarmedZoomDial = true
+            prewarmZoomDialTexts(layout: layout, scene: scene, mode: .inBackground(bakeQueue))
+        }
         return output
     }
 
@@ -455,6 +468,8 @@ nonisolated final class CameraCompositeRenderer {
         hasPrewarmedScene = false
         lastAppIcons = [:]
         lastOptionContents = [:]
+        lastZoomDialTexts = [:]
+        hasPrewarmedZoomDial = false
         galleryThumbnailCache = nil
         return scene
     }
@@ -501,6 +516,32 @@ nonisolated final class CameraCompositeRenderer {
             return image
         }
         return lastAppIcons[slot]
+    }
+
+    /// Un texto de la escala del zoom ya horneado o, mientras se hornea, el último que se dibujó en ese sitio.
+    private func zoomDialText(_ slot: String, scene: PreparedScene, string: String, capHeight: CGFloat,
+                              highlighted: Bool) -> PreparedScene.ZoomDialText? {
+        if let text = scene.zoomDialText(string, capHeight: capHeight, highlighted: highlighted, mode: bakeMode) {
+            lastZoomDialTexts[slot] = text
+            return text
+        }
+        return lastZoomDialTexts[slot]
+    }
+
+    /// La primera vez que se ve la escala se encargan las lecturas de todo su recorrido, a pasos de 0,1×: así, al girarla,
+    /// casi todos los textos ya están horneados.
+    private func prewarmZoomDialTexts(layout: LensLayout, scene: PreparedScene, mode: BakeMode) {
+        let capHeight = ZoomDialMetrics.factorCapHeight
+        for stop in layout.stops.map(\.zoom) + [layout.maximumZoom] {
+            _ = scene.zoomDialText(ZoomDialScale.factorText(stop, showsTimes: true), capHeight: capHeight, highlighted: false, mode: mode)
+        }
+        var zoom = layout.minimumZoom
+        while zoom <= layout.maximumZoom + 0.0001 {
+            _ = scene.zoomDialText(ZoomDialScale.factorText(zoom, showsTimes: true), capHeight: capHeight, highlighted: true, mode: mode)
+            _ = scene.zoomDialText(ZoomDialScale.dialFocalText(layout.focalLength(atZoom: zoom)), capHeight: ZoomDialMetrics.focalCapHeight,
+                                   highlighted: true, mode: mode)
+            zoom = ((zoom + 0.1) * 10).rounded() / 10
+        }
     }
 
     /// Un glifo o texto de opción ya horneado o, mientras se hornea, el último que se dibujó en ese sitio.

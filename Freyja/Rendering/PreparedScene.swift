@@ -190,14 +190,15 @@ nonisolated final class PreparedScene: @unchecked Sendable {
     // MARK: - Horneados a demanda
 
     private let lock = NSLock()
-    private var bakedImages: [String: CIImage] = [:]
+    /// Capas horneadas (`CIImage`) y textos de la escala (`ZoomDialText`), por clave.
+    private var bakedImages: [String: Any] = [:]
     private var pendingBakes: Set<String> = []
 
     /// La capa de `key`, horneada con `bake` la primera vez que se pide. Con `.inBackground` devuelve `nil` hasta que la
     /// cola la termina; dos peticiones de la misma capa solo la hornean una vez.
-    private func bakedImage(_ key: String, mode: BakeMode, bake: @escaping () -> CIImage) -> CIImage? {
+    private func bakedImage<Value>(_ key: String, mode: BakeMode, bake: @escaping () -> Value) -> Value? {
         lock.lock()
-        if let cached = bakedImages[key] {
+        if let cached = bakedImages[key] as? Value {
             lock.unlock()
             return cached
         }
@@ -293,19 +294,21 @@ nonisolated final class PreparedScene: @unchecked Sendable {
 
     // MARK: - Escala del zoom
 
-    // Solo la usa el hilo de render, pero va con `lock` como las demás
-    private var zoomDialTextCache: [String: (image: CIImage, length: CGFloat)] = [:]
+    struct ZoomDialText {
+        let image: CIImage
+        /// Lo que ocupa a lo largo del radio, en puntos de diseño.
+        let length: CGFloat
+    }
 
     /// Un texto de la escala con la receta de los textos del selector (blanco con su halo) o en amarillo, horneado la
-    /// primera vez. Empieza en el origen de píxeles y baja a lo largo del radio.
-    func zoomDialText(_ string: String, capHeight: CGFloat, highlighted: Bool) -> (image: CIImage, length: CGFloat) {
-        let key = "\(string)|\(capHeight)|\(highlighted)"
-        if let cached = lock.withLock({ zoomDialTextCache[key] }) { return cached }
-        let coverage = rasterizer.radialTextCoverage(string, capHeight: capHeight)
-        let token = highlighted ? PreparedScene.variant(of: dialLabelToken, color: CameraMotionTokens.activeIconColor) : dialLabelToken
-        let result = (factory.bake(factory.flattenedNormalLayer(token, coverage: coverage.image)), coverage.length)
-        lock.withLock { zoomDialTextCache[key] = result }
-        return result
+    /// primera vez. Empieza en el origen de píxeles y baja a lo largo del radio. Al girar la escala la lectura cambia en
+    /// casi cada fotograma: en vivo cada texto nuevo se hornea en la cola, no en el fotograma.
+    func zoomDialText(_ string: String, capHeight: CGFloat, highlighted: Bool, mode: BakeMode = .immediately) -> ZoomDialText? {
+        bakedImage("zoomText|\(string)|\(capHeight)|\(highlighted)", mode: mode) { [self] in
+            let coverage = rasterizer.radialTextCoverage(string, capHeight: capHeight)
+            let token = highlighted ? PreparedScene.variant(of: dialLabelToken, color: CameraMotionTokens.activeIconColor) : dialLabelToken
+            return ZoomDialText(image: factory.bake(factory.flattenedNormalLayer(token, coverage: coverage.image)), length: coverage.length)
+        }
     }
 
     // MARK: - Botón de grabar
