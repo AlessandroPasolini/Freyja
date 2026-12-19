@@ -150,7 +150,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
     static let frameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
 
     let device: MTLDevice
-    /// Se llama en el hilo de render con cada histograma nuevo.
+    /// Se llama desde la cola de Metal con cada histograma nuevo.
     var histogramSampled: (@Sendable (Histogram) -> Void)?
 
     private struct Shared {
@@ -180,7 +180,7 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         self.device = device
         commandQueue = queue
         renderer = CameraCompositeRenderer(device: device)
-        histogramSampler = HistogramSampler(context: renderer.context)
+        histogramSampler = HistogramSampler(context: renderer.context, commandQueue: queue)
         // El fotograma no espera a ningún horneado: la escena y los símbolos de la app se preparan aparte
         renderer.bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
         super.init()
@@ -278,10 +278,9 @@ nonisolated final class CompositeRenderLoop: NSObject, CAMetalDisplayLinkDelegat
         let captureFrame = state.captureFrame ?? CaptureFrameGeometry.documentFrame
         let background = snapshot.background?.backgroundImage(for: space, captureFrame: captureFrame)
             ?? CIImage(color: .black).cropped(to: space.pixelExtent)
-        if snapshot.wantsHistogram,
-           let histogram = histogramSampler.sample(background, region: space.pixelRect(fromDesign: captureFrame),
-                                                   at: CACurrentMediaTime()) {
-            histogramSampled?(histogram)
+        if snapshot.wantsHistogram, let histogramSampled {
+            histogramSampler.sample(background, region: space.pixelRect(fromDesign: captureFrame), at: CACurrentMediaTime(),
+                                    completion: histogramSampled)
         }
         let composite = RenderSignposts.interval("Componer") {
             renderer.compose(backgroundPlacedOnCanvas: background, space: space, state: state,

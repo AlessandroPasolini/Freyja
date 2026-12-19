@@ -51,6 +51,9 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     private let sessionQueue = DispatchQueue(label: "camera.session")
     /// Vídeo y audio llegan por la misma cola: así la grabación no necesita cerrojo.
     private let outputQueue = DispatchQueue(label: "camera.frames")
+    /// AVCapturePhotoOutput no deja elegir la cola de sus delegados y los llama en el hilo principal: el recorte, el filtro,
+    /// la codificación HEIF/JPEG y el guardado se hacen aquí, en orden de llegada.
+    private let photoQueue = DispatchQueue(label: "camera.photos", qos: .userInitiated)
     private let frameLock = NSLock()
     private var latestFrame: CIImage?
     /// Fotos en curso, por `uniqueID` de sus ajustes: la imagen y el vídeo de la Live Photo llegan por separado.
@@ -82,7 +85,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     private let locationTagger = LocationTagger()
 
     /// Recibe cada foto terminada, con el filtro y el recorte aplicados, para que la miniatura de la galería la muestre sin
-    /// leer la fototeca. Llega en la cola de AVFoundation.
+    /// leer la fototeca. Llega en la cola de procesado de fotos, fuera del hilo principal.
     func onPhotoCaptured(_ handler: @escaping @Sendable (Data) -> Void) {
         pendingLock.withLock { photoCapturedHandler = handler }
     }
@@ -268,9 +271,11 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
         guard error == nil, let data = photo.fileDataRepresentation() else { return }
         let id = photo.resolvedSettings.uniqueID
-        guard let pending = pendingLock.withLock({ pendingPhotos[id] }) else { return }
-        let processed = CaptureSignposts.interval("PhotoLook") { PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) } ?? data
-        pendingLock.withLock { pendingPhotos[id]?.photoData = processed }
+        photoQueue.async { [self] in
+            guard let pending = pendingLock.withLock({ pendingPhotos[id] }) else { return }
+            let processed = CaptureSignposts.interval("PhotoLook") { PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) } ?? data
+            pendingLock.withLock { pendingPhotos[id]?.photoData = processed }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL, duration: CMTime,
@@ -282,7 +287,13 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     /// Llega la última: la foto (y su vídeo, si es Live Photo) se guarda junta en un solo elemento de Fotos.
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: (any Error)?) {
-        guard let pending = pendingLock.withLock({ pendingPhotos.removeValue(forKey: resolvedSettings.uniqueID) }) else { return }
+        // En la misma cola que el procesado: llega después de él, con la foto ya recortada y filtrada
+        let id = resolvedSettings.uniqueID
+        photoQueue.async { [self] in finishCapture(id) }
+    }
+
+    private func finishCapture(_ id: Int64) {
+        guard let pending = pendingLock.withLock({ pendingPhotos.removeValue(forKey: id) }) else { return }
         guard let data = pending.photoData else {
             if let movie = pending.livePhotoMovie { try? FileManager.default.removeItem(at: movie) }
             return
