@@ -4,11 +4,25 @@ import Metal
 
 /// Recompone el documento de Pixelmator en cada fotograma sobre cualquier fondo (cámara o foto) y aplica el estado de interacción.
 /// El orden de las capas es el del documento, de abajo arriba; ver ARQUITECTURA.md («Un fotograma»).
-final class CameraCompositeRenderer {
+/// Cada instancia se usa desde un solo hilo a la vez (el de render en vivo, o el de la prueba).
+nonisolated final class CameraCompositeRenderer {
+    /// Para los horneados de capas estáticas.
     let context: CIContext
+    /// `nil`: lo que falta se hornea al pedirlo (pruebas, renders sueltos). Con cola, el render en vivo no espera: la escena
+    /// y las capas de la app se hornean en ella y, mientras tanto, el fotograma sale sin ese elemento (o con el anterior).
+    var bakeQueue: DispatchQueue?
     private var preparedScene: PreparedScene?
+    /// La escena que se está horneando en `bakeQueue` para ese tamaño.
+    private var sceneInProgress: (space: DesignSpace, result: BakeResult<PreparedScene>)?
+    private var hasPrewarmedScene = false
+    /// Lo último que se dibujó de cada elemento que la app hornea a demanda: se sigue dibujando mientras su sustituto
+    /// (otro símbolo, otro texto) está en el horno.
+    private var lastAppIcons: [String: CIImage] = [:]
+    private var lastOptionContents: [String: CIImage] = [:]
     /// Miniatura horneada de la última foto recibida, por identificador; se descarta si cambia el tamaño del lienzo.
     private var galleryThumbnailCache: (identifier: String, image: CIImage)?
+
+    private var bakeMode: BakeMode { bakeQueue.map { .inBackground($0) } ?? .immediately }
 
     init(device: MTLDevice) {
         context = CIContext(mtlDevice: device, options: [
@@ -22,7 +36,9 @@ final class CameraCompositeRenderer {
     /// `galleryPhoto`: la última foto de la fototeca; sin ella, el botón de la galería queda solo con su cristal.
     func compose(backgroundPlacedOnCanvas placedBackground: CIImage, space: DesignSpace, state: CameraSceneState,
                  galleryPhoto: GalleryPhoto? = nil) -> CIImage {
-        let scene = scene(for: space)
+        // Solo pasa con `bakeQueue` y la escena aún en el horno: se ve la imagen de la cámara sin interfaz
+        guard let scene = scene(for: space) else { return placedBackground.cropped(to: space.pixelExtent) }
+        prewarmIfNeeded(scene, state: state)
         // El filtro elegido cambia la imagen de la cámara antes que nada: el cristal esmerilado desenfoca ya la imagen filtrada
         let background = state.previewFilter.coreImageName.map { placedBackground.applyingFilter($0) } ?? placedBackground
         // Con otra proporción las barras se ajustan a la toma; con la del documento se usan las formas del .pxd
@@ -109,13 +125,13 @@ final class CameraCompositeRenderer {
         for icon in scene.icons {
             let press = pressTransform(icon.owner, state: state, space: space)
             let symbol = state.iconSymbols[icon.owner]
-            var image = symbol.map { scene.appIcon(icon, symbol: $0, color: nil) } ?? icon.image
+            guard var image = symbol.map({ appIcon(icon, symbol: $0, color: nil, scene: scene) }) ?? icon.image else { continue }
             let active = CGFloat(min(max(state.activeAmount(of: icon.owner), 0), 1))
             // Los iconos que la app dibuja con su propio símbolo pueden encenderse aunque el documento no tenga variante
             // amarilla (el de ajustes de captura hace de pausa al grabar). En el estado del documento `active` es 0
             if icon.activeImage != nil || symbol != nil, active > 0.0001 {
                 let color = state.tint(of: icon.owner) == .warning ? CameraMotionTokens.warningIconColor : CameraMotionTokens.activeIconColor
-                let activeImage = symbol.map { scene.appIcon(icon, symbol: $0, color: color) } ?? icon.activeImage
+                let activeImage = symbol.map { appIcon(icon, symbol: $0, color: color, scene: scene) } ?? icon.activeImage
                 if let activeImage {
                     image = CompositeKernels.mixByCoverage(below: image, above: activeImage, coverage: CIImage(color: .white), scale: active)
                 }
@@ -143,7 +159,7 @@ final class CameraCompositeRenderer {
         }
         // En modo vídeo el obturador pasa a ser el botón de grabar (grabar.pxd), con un fundido y oscurecido igual al pulsarlo
         let record = CGFloat(min(max(state.recordButtonAmount, 0), 1))
-        if record > 0.0001, let button = scene.recordButton {
+        if record > 0.0001, let button = scene.recordButton(mode: bakeMode) {
             let region = button.extent
             let recordOutput = CompositeKernels.sourceOver(base: beforeShutter.cropped(to: region),
                                                            layer: CompositeKernels.darken(button, by: shutterPress.darkening))
@@ -170,7 +186,7 @@ final class CameraCompositeRenderer {
 
     /// Solo la hoja de ajustes sobre una base ya compuesta. La prueba de fidelidad la usa sobre la foto aplanada de CámaraMenú.pxd.
     func composeSettingsSheet(over base: CIImage, space: DesignSpace, state: SettingsSheetState) -> CIImage {
-        let scene = scene(for: space)
+        guard let scene = scene(for: space) else { return base }
         let sheet = scene.settingsSheet
         let recipe = SettingsSheetStyleSheet.self
         let offsetPoints = (1 - state.presentation) * Double(CameraMotionTokens.sheetTravel)
@@ -213,16 +229,26 @@ final class CameraCompositeRenderer {
             output = CompositeKernels.blendLayer(base: output, layer: clip(option.circle.image.transformed(by: transform)),
                                                  mode: option.circle.mode, opacity: option.circle.opacity * opacity)
             // La app pone sus símbolos y textos con la receta del documento; el estado del documento conserva los del .pxd
-            var glyph = content.map { scene.settingsOptionGlyph(option, glyph: $0.glyph, highlighted: false) } ?? option.glyph
+            var glyph = content.map { content in
+                optionContent("glyph|\(index)") { scene.settingsOptionGlyph(option, glyph: content.glyph, highlighted: false, mode: $0) }
+            } ?? option.glyph
             // Encendida, el glifo se funde hacia su variante amarilla, como los iconos de la barra superior
-            if let content, content.highlight > 0.0001 {
-                let highlighted = scene.settingsOptionGlyph(option, glyph: content.glyph, highlighted: true)
-                glyph = CompositeKernels.mixByCoverage(below: glyph, above: highlighted, coverage: CIImage(color: .white),
+            if let content, content.highlight > 0.0001, let base = glyph,
+               let highlighted = optionContent("highlighted|\(index)", bake: {
+                   scene.settingsOptionGlyph(option, glyph: content.glyph, highlighted: true, mode: $0)
+               }) {
+                glyph = CompositeKernels.mixByCoverage(below: base, above: highlighted, coverage: CIImage(color: .white),
                                                        scale: CGFloat(min(content.highlight, 1)))
             }
-            let label = content.map { scene.settingsOptionLabel(option, text: $0.label) } ?? option.label
-            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(glyph.transformed(by: transform)), by: contentOpacity))
-            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(label.transformed(by: transform)), by: contentOpacity))
+            let label = content.map { content in
+                optionContent("label|\(index)") { scene.settingsOptionLabel(option, text: content.label, mode: $0) }
+            } ?? option.label
+            if let glyph {
+                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(glyph.transformed(by: transform)), by: contentOpacity))
+            }
+            if let label {
+                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(label.transformed(by: transform)), by: contentOpacity))
+            }
         }
         return output
     }
@@ -399,12 +425,79 @@ final class CameraCompositeRenderer {
         }
     }
 
-    private func scene(for space: DesignSpace) -> PreparedScene {
+    private func scene(for space: DesignSpace) -> PreparedScene? {
         if let preparedScene, preparedScene.space == space { return preparedScene }
-        let scene = RenderSignposts.interval("Hornear escena") { PreparedScene(space: space, context: context) }
+        let context = context
+        let scene: PreparedScene
+        if let bakeQueue {
+            if sceneInProgress?.space != space {
+                let result = BakeResult<PreparedScene>()
+                sceneInProgress = (space, result)
+                bakeQueue.async {
+                    result.value = RenderSignposts.interval("Hornear escena") { PreparedScene(space: space, context: context) }
+                }
+            }
+            guard let baked = sceneInProgress?.result.value else { return nil }
+            sceneInProgress = nil
+            scene = baked
+        } else {
+            scene = RenderSignposts.interval("Hornear escena") { PreparedScene(space: space, context: context) }
+        }
         preparedScene = scene
+        hasPrewarmedScene = false
+        lastAppIcons = [:]
+        lastOptionContents = [:]
         galleryThumbnailCache = nil
         return scene
+    }
+
+    /// Con `bakeQueue`, en cuanto hay escena se encargan las capas que se verán enseguida: los símbolos actuales de la
+    /// barra superior (blancos y encendidos), los glifos y textos de las opciones de la hoja (en los dos estados de los
+    /// interruptores) y el botón de grabar. Así abrir la hoja o encender un icono no tiene que esperar al horno.
+    private func prewarmIfNeeded(_ scene: PreparedScene, state: CameraSceneState) {
+        guard let bakeQueue, !hasPrewarmedScene else { return }
+        hasPrewarmedScene = true
+        let mode = BakeMode.inBackground(bakeQueue)
+        for icon in scene.icons {
+            guard let symbol = state.iconSymbols[icon.owner] else { continue }
+            // El color de aviso solo en los iconos que la app tiñe (el flash)
+            let colors = [nil, CameraMotionTokens.activeIconColor] + (state.iconTints[icon.owner] != nil ? [CameraMotionTokens.warningIconColor] : [])
+            for color in colors {
+                _ = scene.appIcon(icon, symbol: symbol, color: color, mode: mode)
+            }
+        }
+        for (index, content) in state.settingsSheet.optionContents {
+            let option = scene.settingsSheet.options[SettingsSheetLayout.recipeIndex(of: index)]
+            var glyphs = [content.glyph]
+            if let sheetOption = SettingsSheetOption(rawValue: index) {
+                glyphs += [sheetOption.glyph(isOn: true), sheetOption.glyph(isOn: false)]
+            }
+            for glyph in glyphs {
+                _ = scene.settingsOptionGlyph(option, glyph: glyph, highlighted: false, mode: mode)
+                _ = scene.settingsOptionGlyph(option, glyph: glyph, highlighted: true, mode: mode)
+            }
+            _ = scene.settingsOptionLabel(option, text: content.label, mode: mode)
+        }
+        _ = scene.recordButton(mode: mode)
+    }
+
+    /// El icono de la app ya horneado o, mientras se hornea, el último que se dibujó para ese icono y ese color.
+    private func appIcon(_ icon: PreparedScene.Icon, symbol: String, color: RGBA?, scene: PreparedScene) -> CIImage? {
+        let slot = "\(icon.owner)|\(color.map { "\($0.red),\($0.green),\($0.blue)" } ?? "document")"
+        if let image = scene.appIcon(icon, symbol: symbol, color: color, mode: bakeMode) {
+            lastAppIcons[slot] = image
+            return image
+        }
+        return lastAppIcons[slot]
+    }
+
+    /// Un glifo o texto de opción ya horneado o, mientras se hornea, el último que se dibujó en ese sitio.
+    private func optionContent(_ slot: String, bake: (BakeMode) -> CIImage?) -> CIImage? {
+        if let image = bake(bakeMode) {
+            lastOptionContents[slot] = image
+            return image
+        }
+        return lastOptionContents[slot]
     }
 
     private func galleryThumbnail(for photo: GalleryPhoto, scene: PreparedScene) -> CIImage {
@@ -412,5 +505,17 @@ final class CameraCompositeRenderer {
         let image = scene.galleryThumbnail(from: photo.image)
         galleryThumbnailCache = (photo.identifier, image)
         return image
+    }
+}
+
+/// Un valor que otra cola deja listo; quien lo espera lo consulta en cada fotograma sin bloquearse.
+// @unchecked: `value` solo se lee y escribe con `lock`.
+nonisolated final class BakeResult<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value?
+
+    var value: Value? {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
     }
 }

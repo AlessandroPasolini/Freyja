@@ -51,6 +51,8 @@ struct MetalCompositeView: UIViewRepresentable {
             self.galleryPhotoSource = galleryPhotoSource
             self.stateProvider = stateProvider
             renderer = CameraCompositeRenderer(device: device)
+            // El fotograma no espera a ningún horneado: la escena y los símbolos de la app se preparan aparte
+            renderer.bakeQueue = DispatchQueue(label: "Freyja.horneado", qos: .userInitiated)
         }
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}

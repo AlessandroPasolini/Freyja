@@ -2,7 +2,8 @@ import CoreImage
 import Foundation
 
 /// Construye y hornea (render único a bitmap) las capas estáticas: forma × color × cadena de efectos.
-final class LayerImageFactory {
+// @unchecked: sin estado mutable; CIContext admite renders desde varios hilos a la vez.
+nonisolated final class LayerImageFactory: @unchecked Sendable {
     /// Niveles uniformes de sigma para el desenfoque variable del tilt-shift.
     static let variableBlurLevelCount = 8
 
@@ -119,7 +120,7 @@ final class LayerImageFactory {
 }
 
 /// Halo bokeh de un círculo: convolución exacta con un disco antialias + anillo, calculada por perfil radial.
-enum BokehDiscHalo {
+nonisolated enum BokehDiscHalo {
     static func image(circle bounds: CGRect, color: RGBA, kernelRadiusPoints: CGFloat, ringAmount: CGFloat, ringSize: CGFloat,
                       space: DesignSpace) -> CIImage {
         precondition(abs(bounds.width - bounds.height) < 0.01, "bokehDisc está calibrado para formas circulares")

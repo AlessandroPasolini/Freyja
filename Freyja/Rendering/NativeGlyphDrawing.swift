@@ -4,7 +4,9 @@ import UIKit
 
 /// Dibuja glifos del sistema (SF Symbols o texto con la fuente del sistema) ajustados a la caja del trazado del documento.
 /// El contexto debe estar en puntos de diseño con y hacia abajo, como el de `ShapeRasterizer`.
-enum NativeGlyphDrawing {
+/// Se usa desde el hilo de render y desde la cola de horneado: el dibujo de UIKit y CoreText en un contexto propio es
+/// seguro fuera del hilo principal.
+nonisolated enum NativeGlyphDrawing {
     static func draw(_ glyph: NativeGlyph, in bounds: CGRect, context: CGContext) {
         switch glyph {
         case .symbol(let name, let weight, let quarterTurns):
@@ -22,7 +24,9 @@ enum NativeGlyphDrawing {
         let inkRect: CGRect
     }
 
-    private static var artworkCache: [String: SymbolArtwork] = [:]
+    // unsafe: solo se toca con `artworkLock`
+    private nonisolated(unsafe) static var artworkCache: [String: SymbolArtwork] = [:]
+    private static let artworkLock = NSLock()
 
     private static func drawSymbol(named name: String, weight: GlyphWeight, quarterTurnsClockwise: Int, in bounds: CGRect, context: CGContext) {
         guard let artwork = symbolArtwork(named: name, weight: weight) else {
@@ -72,14 +76,14 @@ enum NativeGlyphDrawing {
 
     private static func symbolArtwork(named name: String, weight: GlyphWeight) -> SymbolArtwork? {
         let key = "\(name)|\(weight.rawValue)"
-        if let cached = artworkCache[key] { return cached }
+        if let cached = artworkLock.withLock({ artworkCache[key] }) { return cached }
         // Escala mediana explícita: es la de todos los iconos, también la de los del documento
         let configuration = UIImage.SymbolConfiguration(pointSize: 100, weight: symbolWeight(weight), scale: .medium)
             .applying(UIImage.SymbolConfiguration.preferringMonochrome())
         guard let symbol = UIImage(systemName: name, withConfiguration: configuration) else { return nil }
         let image = symbol.withTintColor(.white, renderingMode: .alwaysOriginal)
         let artwork = SymbolArtwork(image: image, inkRect: inkRect(of: image))
-        artworkCache[key] = artwork
+        artworkLock.withLock { artworkCache[key] = artwork }
         return artwork
     }
 

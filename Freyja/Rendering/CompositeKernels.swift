@@ -2,7 +2,7 @@ import CoreImage
 import Foundation
 import simd
 
-enum CompositeKernels {
+nonisolated enum CompositeKernels {
     private static let metalLibrary: Data = {
         guard let url = Bundle.main.url(forResource: "default", withExtension: "metallib"),
               let data = try? Data(contentsOf: url) else {
