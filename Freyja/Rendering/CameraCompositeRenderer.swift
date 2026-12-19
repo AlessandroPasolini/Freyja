@@ -34,6 +34,22 @@ nonisolated final class CameraCompositeRenderer {
 
     private var bakeMode: BakeMode { bakeQueue.map { .inBackground($0) } ?? .immediately }
 
+    #if DEBUG
+    /// Las cachés de reserva (`lastAppIcons`…) no llevan cerrojo porque el renderer se usa desde un solo hilo a la vez. Si
+    /// dos hilos compusieran a la vez, el diccionario se corrompería en silencio y el fallo saldría mucho después, lejos
+    /// de la causa: en Debug, el segundo para en el acto con su pila.
+    private let composeEntry = NSLock()
+    private var isComposing = false
+    private func enterCompose() {
+        let wasComposing = composeEntry.withLock {
+            defer { isComposing = true }
+            return isComposing
+        }
+        precondition(!wasComposing, "CameraCompositeRenderer compuesto desde dos hilos a la vez: \(Thread.current)")
+    }
+    private func leaveCompose() { composeEntry.withLock { isComposing = false } }
+    #endif
+
     init(device: MTLDevice, optimizations: RenderOptimizations = .none) {
         self.optimizations = optimizations
         context = Self.makeContext(device: device, name: "CameraComposite", cachesIntermediates: true, workingFormat: .RGBAh)
@@ -55,6 +71,10 @@ nonisolated final class CameraCompositeRenderer {
     func compose(backgroundPlacedOnCanvas placedBackground: CIImage, space: DesignSpace, state: CameraSceneState,
                  galleryPhoto: GalleryPhoto? = nil) -> CIImage {
         // Solo pasa con `bakeQueue` y la escena aún en el horno: se ve la imagen de la cámara sin interfaz
+        #if DEBUG
+        enterCompose()
+        defer { leaveCompose() }
+        #endif
         lastFrameIsComplete = true
         guard let scene = scene(for: space) else {
             lastFrameIsComplete = false

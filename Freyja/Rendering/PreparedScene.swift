@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 /// Cómo obtener una capa horneada que aún no está en la caché.
-nonisolated enum BakeMode {
+nonisolated enum BakeMode: Sendable {
     /// Se hornea en el momento, en el hilo que la pide (pruebas, renders sueltos).
     case immediately
     /// Se encarga a la cola y entretanto se devuelve `nil`: el render en vivo nunca espera a un horneado.
