@@ -92,7 +92,7 @@ Los valores visuales **no se escriben a mano**: salen del .pxd vía generador. L
 
 De arriba abajo:
 
-1. **Barra superior** (cristal esmerilado): cinco iconos cíclicos — filtros, cuadrícula (ninguna, 3 × 3, 5 × 5, áurea), proporción (11: 4:3, 16:9, 1,37:1, 2,59:1, 2,35:1, 1,85:1, 2,21:1, 1,43:1, 4:5, 16:10, φ), flash (apagado, auto, al disparar, linterna), Live Photo.
+1. **Barra superior** (cristal esmerilado): cinco iconos cíclicos — filtros, cuadrícula (ninguna, 3 × 3, 5 × 5, áurea), proporción (11, de menos a más alta: 4:3, 1,37:1, 1,43:1, 16:10, φ, 16:9, 1,85:1, 2,21:1, 2,35:1, 2,59:1, 4:5), flash (apagado, auto, al disparar, linterna), Live Photo.
 2. **Toma**: la imagen de cámara; barras que crecen o encogen según la proporción; cuadrícula en SwiftUI.
 3. **Cúpula** del selector de lente con escala de zoom (0,5× 13 mm, 1× 24 mm, 2× 48 mm, tele), puntero amarillo fijo, lectura «2× 48 mm».
 4. **Barra inferior**: botón izquierdo «Ajustes de captura» (abre el globo), obturador (en vídeo se funde con el botón de grabar), botón de la hoja de ajustes; debajo, galería (última foto), píldora Foto/Vídeo (Picker segmentado) y cambio de cámara.

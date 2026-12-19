@@ -48,9 +48,11 @@ nonisolated enum GridMode: String, CyclingOption {
 
 // MARK: - Proporción
 
-/// Relación de aspecto de la toma, en el orden en que la recorre el botón.
+/// Relación de aspecto de la toma, en el orden en que la recorre el botón: de la menos a la más alta, para que las barras
+/// cambien poco de una a la siguiente y la proporción del teléfono solo se cruce una vez al subir. Empieza por la del
+/// documento (4:3), la de omisión; la única más baja, 4:5, va al final, justo antes de volver a ella.
 nonisolated enum AspectRatioOption: String, CyclingOption {
-    case film35, digital, academy, cinerama, cinemascope, vistaVision, film70, imax, social, apple, golden
+    case film35, academy, imax, apple, golden, digital, vistaVision, film70, cinemascope, cinerama, social
 
     /// Lado largo entre lado corto. En vertical el lado largo es el alto de la imagen.
     var longToShort: CGFloat {

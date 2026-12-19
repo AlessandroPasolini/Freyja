@@ -22,6 +22,20 @@ struct TopBarOptionTests {
         #expect(ratios == AspectRatioOption.allCases + [.film35])
     }
 
+    /// De la de omisión hacia arriba, cada proporción es más alta que la anterior y la del teléfono se cruza una sola vez;
+    /// la única más baja que la de omisión cierra el ciclo, al lado de ella.
+    @Test func aspectRatiosGoFromTheLeastToTheMostVertical() {
+        let all = AspectRatioOption.allCases
+        #expect(all.first == .film35, "empieza por la de omisión")
+        let rising = all.dropLast().map(\.longToShort)
+        #expect(rising == rising.sorted(), "de menos a más alta: \(rising)")
+        let phone = CameraStyleSheet.canvasSize.height / CameraStyleSheet.canvasSize.width
+        let crossings = zip(rising, rising.dropFirst()).filter { ($0 < phone) != ($1 < phone) }.count
+        #expect(crossings == 1)
+        let last = all[all.count - 1].longToShort
+        #expect(last < all[0].longToShort && all.allSatisfy { $0.longToShort >= last }, "la más baja cierra el ciclo")
+    }
+
     @Test func iconsChangeToTheSymbolOfEachOption() {
         let (model, clock) = makeInteractionModel()
         let symbols = { model.sceneState(at: clock.now).iconSymbols }
@@ -83,17 +97,17 @@ struct TopBarOptionTests {
         model.capture = capture
         #expect(model.sceneState(at: clock.now).captureFrame == CaptureFrameGeometry.documentFrame)
         model.topBarButtonReleased(.aspectRatio)
-        let target = CaptureFrameGeometry.frame(longToShort: 16.0 / 9.0)
+        let target = CaptureFrameGeometry.frame(longToShort: AspectRatioOption.academy.longToShort)
         let halfway = model.sceneState(at: clock.now + CameraMotionTokens.aspectRatioChange.duration / 2).captureFrame ?? .zero
         #expect(halfway.height > CaptureFrameGeometry.documentFrame.height && halfway.height < target.height)
         #expect(model.sceneState(at: clock.now + CameraMotionTokens.aspectRatioChange.duration).captureFrame == target)
-        #expect(capture.events.last == "look original \(AspectRatioOption.digital.longToShort)")
+        #expect(capture.events.last == "look original \(AspectRatioOption.academy.longToShort)")
     }
 
     @Test func reduceMotionChangesTheFrameAtOnce() {
         let (model, clock) = makeInteractionModel(reduceMotion: true)
         model.topBarButtonReleased(.aspectRatio)
-        #expect(model.sceneState(at: clock.now).captureFrame == CaptureFrameGeometry.frame(longToShort: 16.0 / 9.0))
+        #expect(model.sceneState(at: clock.now).captureFrame == CaptureFrameGeometry.frame(longToShort: AspectRatioOption.academy.longToShort))
     }
 
     @Test func recordingWithoutMicrophoneWarnsButStillRecords() {
