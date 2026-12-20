@@ -31,6 +31,12 @@ nonisolated final class CameraCompositeRenderer {
     private var hasPrewarmedZoomDial = false
     /// Miniatura horneada de la última foto recibida, por identificador; se descarta si cambia el tamaño del lienzo.
     private var galleryThumbnailCache: (identifier: String, image: CIImage)?
+    /// Fusión de los iconos (`mergesNormalLayers`): las claves del fotograma anterior, para saber qué iconos están quietos,
+    /// y los grupos ya horneados por conjunto de iconos quietos, del más reciente al más antiguo.
+    private var previousIconKeys: [IconLayerKey]?
+    private var mergedIconBakes: [(key: [IconLayerKey], result: BakeResult<[CIImage]>)] = []
+    /// Cuántas veces un icono se ha dibujado con el símbolo anterior mientras se horneaba el nuevo.
+    private var iconFallbackCount = 0
 
     private var bakeMode: BakeMode { bakeQueue.map { .inBackground($0) } ?? .immediately }
 
@@ -53,7 +59,8 @@ nonisolated final class CameraCompositeRenderer {
     init(device: MTLDevice, optimizations: RenderOptimizations = .none) {
         self.optimizations = optimizations
         context = Self.makeContext(device: device, name: "CameraComposite", cachesIntermediates: true, workingFormat: .RGBAh)
-        liveContext = Self.makeContext(device: device, name: "CameraComposite.live", cachesIntermediates: false,
+        liveContext = Self.makeContext(device: device, name: "CameraComposite.live",
+                                       cachesIntermediates: optimizations.cachesLiveIntermediates,
                                        workingFormat: optimizations.usesReducedIntermediates ? .RGBA8 : .RGBAh)
     }
 
@@ -177,7 +184,9 @@ nonisolated final class CameraCompositeRenderer {
         // 6. Iconos con su halo o sombra: encendidos en amarillo (o rojo), oscurecidos al pulsar y girados según la orientación
         // del teléfono. La app dibuja sus propios símbolos con la receta del documento; el estado del documento, los del .pxd
         let iconRotation = CGFloat(-state.iconRotationDegrees * .pi / 180)  // horario en diseño (y hacia abajo) = negativo en Core Image
-        for icon in scene.icons {
+        var iconLayers: [(key: IconLayerKey, image: CIImage)] = []
+        for (index, icon) in scene.icons.enumerated() {
+            let fallbacksBefore = iconFallbackCount
             let press = pressTransform(icon.owner, state: state, space: space)
             let symbol = state.iconSymbols[icon.owner]
             guard var image = symbol.map({ appIcon(icon, symbol: $0, color: nil, scene: scene) }) ?? icon.image else { continue }
@@ -199,9 +208,14 @@ nonisolated final class CameraCompositeRenderer {
                 : .identity
             let enabled = state.disabledIcons.contains(icon.owner) ? CameraMotionTokens.disabledIconOpacity : 1
             let opacity = press.opacity * enabled * CGFloat(min(max(state.iconOpacity, 0), 1))
-            output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(
-                image.transformed(by: press.transform.concatenating(rotation)), by: opacity))
+            let transform = press.transform.concatenating(rotation)
+            let key = IconLayerKey(index: index, symbol: symbol, isFinal: iconFallbackCount == fallbacksBefore,
+                                   active: Double(active), tint: state.tint(of: icon.owner) == .warning,
+                                   darkening: Double(press.darkening), opacity: Double(opacity),
+                                   transform: [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].map(Double.init))
+            iconLayers.append((key, CompositeKernels.scaleOpacity(image.transformed(by: transform), by: opacity)))
         }
+        output = composeIcons(iconLayers, over: output, scene: scene)
 
         // 7. Light leak del obturador (equivalente medido del preset LightLeakRigel)
         output = CompositeKernels.multiplyByTintMasked(output, tint: scene.leakTint.transformed(by: shutterPress.transform),
@@ -512,6 +526,8 @@ nonisolated final class CameraCompositeRenderer {
         lastZoomDialTexts = [:]
         hasPrewarmedZoomDial = false
         galleryThumbnailCache = nil
+        previousIconKeys = nil
+        mergedIconBakes = []
         return scene
     }
 
@@ -562,6 +578,96 @@ nonisolated final class CameraCompositeRenderer {
         return ceil(sigmaPoints * space.pixelsPerPoint * 3.5) + 1
     }
 
+    /// Lo que distingue el aspecto de un icono en un fotograma: si no cambia de un fotograma al siguiente, el icono está quieto.
+    struct IconLayerKey: Hashable {
+        let index: Int
+        let symbol: String?
+        /// Falso si se dibuja el símbolo anterior mientras se hornea el nuevo: ese icono aún va a cambiar.
+        let isFinal: Bool
+        let active: Double
+        let tint: Bool
+        let darkening: Double
+        let opacity: Double
+        let transform: [Double]
+    }
+
+    /// Grupos de iconos horneados que se guardan: cubren los estados y orientaciones recientes sin crecer sin límite.
+    private static let mergedIconBakeLimit = 8
+
+    /// Los iconos son capas normales consecutivas, y «normal» (source-over premultiplicado) es asociativo:
+    /// `((fondo ∘ A) ∘ B) = fondo ∘ (A ∘ B)`. Con `mergesNormalLayers`, los iconos quietos se hornean juntos, por filas,
+    /// y se componen en una sola lectura por grupo; los que se animan (pulsación, encendido, giro) o esperan su símbolo se
+    /// dibujan aparte, encima. Sin el horneado listo, o si un icono animado se solapa con uno quieto, todos van como siempre.
+    private func composeIcons(_ layers: [(key: IconLayerKey, image: CIImage)], over base: CIImage, scene: PreparedScene) -> CIImage {
+        let separately = { layers.reduce(base) { CompositeKernels.sourceOver(base: $0, layer: $1.image) } }
+        guard optimizations.mergesNormalLayers else { return separately() }
+        let keys = layers.map(\.key)
+        let previous = previousIconKeys.map { Dictionary($0.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first }) }
+        previousIconKeys = keys
+        let isStill = layers.map { layer in layer.key.isFinal && (previous.map { $0[layer.key.index] == layer.key } ?? true) }
+        let still = layers.indices.filter { isStill[$0] }
+        let moving = layers.indices.filter { !isStill[$0] }
+        guard still.count > 1 else { return separately() }
+        // Dibujar los animados después solo es exacto si no se solapan con los quietos
+        let stillExtents = still.map { layers[$0].image.extent }
+        if moving.contains(where: { index in stillExtents.contains { $0.intersects(layers[index].image.extent) } }) {
+            return separately()
+        }
+        guard let groups = mergedIcons(still.map { layers[$0] }, scene: scene) else { return separately() }
+        let merged = groups.reduce(base) { CompositeKernels.sourceOver(base: $0, layer: $1) }
+        return moving.reduce(merged) { CompositeKernels.sourceOver(base: $0, layer: layers[$1].image) }
+    }
+
+    /// Los iconos quietos horneados por filas (los que se solapan en vertical van en el mismo grupo, en su orden), o `nil`
+    /// mientras la cola los hornea. Sin cola se hornean en el momento.
+    private func mergedIcons(_ layers: [(key: IconLayerKey, image: CIImage)], scene: PreparedScene) -> [CIImage]? {
+        let key = layers.map(\.key)
+        if let found = mergedIconBakes.firstIndex(where: { $0.key == key }) {
+            let entry = mergedIconBakes.remove(at: found)
+            mergedIconBakes.insert(entry, at: 0)
+            return entry.result.value
+        }
+        let images = layers.map(\.image)
+        let result = BakeResult<[CIImage]>()
+        mergedIconBakes.insert((key, result), at: 0)
+        if mergedIconBakes.count > Self.mergedIconBakeLimit { mergedIconBakes.removeLast() }
+        let factory = scene.factory
+        let bake = { @Sendable in
+            RenderSignposts.interval("Hornear iconos fusionados") {
+                Self.rows(of: images).map { row in
+                    let extent = row.reduce(CGRect.null) { $0.union($1.extent) }
+                    let stack = row.dropFirst().reduce(row[0]) { CompositeKernels.sourceOver(base: $0, layer: $1, extent: extent) }
+                    return factory.bake(stack)
+                }
+            }
+        }
+        guard let bakeQueue else {
+            result.value = bake()
+            return result.value
+        }
+        bakeQueue.async { result.value = bake() }
+        return nil
+    }
+
+    /// Agrupa las capas cuyas cajas se solapan en vertical, sin cambiar su orden dentro de cada grupo. Dos grupos no se
+    /// solapan, así que su orden entre sí no importa.
+    nonisolated static func rows(of images: [CIImage]) -> [[CIImage]] {
+        var rows: [(range: ClosedRange<CGFloat>, images: [CIImage])] = []
+        for image in images {
+            var range = image.extent.minY...image.extent.maxY
+            var members = [image]
+            // Une todos los grupos que toca, manteniendo el orden original por posición de la primera capa de cada uno
+            let touching = rows.indices.filter { rows[$0].range.overlaps(range) }
+            for index in touching.reversed() {
+                let row = rows.remove(at: index)
+                range = min(range.lowerBound, row.range.lowerBound)...max(range.upperBound, row.range.upperBound)
+                members = row.images + members
+            }
+            rows.append((range, members))
+        }
+        return rows.map(\.images)
+    }
+
     /// El icono de la app ya horneado o, mientras se hornea, el último que se dibujó para ese icono y ese color.
     private func appIcon(_ icon: PreparedScene.Icon, symbol: String, color: RGBA?, scene: PreparedScene) -> CIImage? {
         let slot = "\(icon.owner)|\(color.map { "\($0.red),\($0.green),\($0.blue)" } ?? "document")"
@@ -570,6 +676,7 @@ nonisolated final class CameraCompositeRenderer {
             return image
         }
         lastFrameIsComplete = false
+        iconFallbackCount += 1
         return lastAppIcons[slot]
     }
 

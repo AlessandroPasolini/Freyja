@@ -19,6 +19,9 @@ struct RenderOptimizationBench {
     /// Rondas en las que se mide cada configuración una vez, por turnos: la GPU sube de frecuencia mientras trabaja, y
     /// medir una configuración entera tras otra favorecía a las últimas.
     private static let rounds = 9
+    /// RMS máximo frente al render actual que se acepta como redondeo de la fusión de iconos: hornear la pila en RGBAh
+    /// redondea a media precisión antes de la composición final, y eso a veces mueve un nivel de 8 bits en los bordes.
+    private static let mergeRoundingTolerance255 = 0.05
 
     private struct Measurement {
         let name: String
@@ -38,7 +41,7 @@ struct RenderOptimizationBench {
         for entry in RenderOptimizations.switches { all[keyPath: entry.keyPath] = true }
         let configurations: [(String, RenderOptimizations)] = [("ninguna", .none)]
             + RenderOptimizations.switches.map { ($0.key, RenderOptimizations.only($0.key)) }
-            + [("todas", all)]
+            + [("todas", all), ("por omisión de la app", .appDefault)]
 
         var baseline: SRGBBitmap?
         var measurements: [Measurement] = []
@@ -72,15 +75,15 @@ struct RenderOptimizationBench {
 
         for measurement in measurements {
             let optimizations = configurations.first { $0.0 == measurement.name }!.1
-            // Las que no cambian una imagen fija (componer solo con cambios) o aún no hacen nada deben dar lo mismo
-            if !optimizations.cropsShutterEffectInput, !optimizations.usesReducedIntermediates {
-                #expect(measurement.againstBaseline == 0, "\(measurement.name) cambia el render: \(measurement.againstBaseline)/255")
+            // Las exactas no cambian ni un píxel; la fusión de iconos, solo el redondeo de hornear la pila en medio flotante
+            if !optimizations.usesReducedIntermediates {
+                let tolerance = optimizations.mergesNormalLayers ? Self.mergeRoundingTolerance255 : 0
+                #expect(measurement.againstBaseline <= tolerance,
+                        "\(measurement.name) cambia el render: \(measurement.againstBaseline)/255 (tolerancia \(tolerance))")
             }
-            // El recorte del obturador se considera exacto: debe quedar dentro de los límites de fidelidad
-            if optimizations == .only("FreyjaShutterInputCrop") {
-                for (region, rms) in measurement.againstPixelmator {
-                    #expect(rms <= region.limit255, "\(measurement.name) · \(region.name): \(rms)/255 (límite \(region.limit255))")
-                }
+            // Todas, incluidas las aproximadas, deben quedar dentro de los límites de las pruebas de fidelidad
+            for (region, rms) in measurement.againstPixelmator {
+                #expect(rms <= region.limit255, "\(measurement.name) · \(region.name): \(rms)/255 (límite \(region.limit255))")
             }
         }
     }
