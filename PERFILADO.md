@@ -47,19 +47,43 @@ El command buffer de cada fotograma se llama `Freyja fotograma` en Metal System 
 
 ## Fase 2: optimizaciones del render
 
-Cada optimización tiene un interruptor (`RenderOptimizations`), apagado por omisión. Con todos apagados el render es el de siempre.
+Cada optimización tiene un interruptor (`RenderOptimizations`, en `Freyja/Rendering/RenderOptimizations.swift`). La app arranca con `RenderOptimizations.appDefault`; las pruebas de fidelidad usan `none`, el render de referencia que replica `reference.py`.
+
+### Lo que dijo la traza del iPhone 16 (19/12/2026)
+
+Las cuatro trazas de esa tarde (`MA-NO`, `MA-YES`, `Time-NO`, `Time-YES`) son de una build **Debug de main**:
+- el render iba aún en el hilo principal;
+- no tenían los interruptores, así que «YES» y «NO» son el mismo código.
+
+No miden la fase 1, pero las de *Metal System Trace* traen el *Shader Timeline* del iPhone 16, y con él se decidió la fase 2:
+
+| Qué | Dato |
+|---|---|
+| Fotogramas (últimos 5,4 s de MA-NO) | ~45 fps; intervalo p50 17 ms, p95 49 ms, máximo 63 ms |
+| GPU de Freyja por fotograma | media 7,2 ms, p95 18,2 ms, máximo 21,8 ms; 42 % de ocupación |
+| Fotogramas con imagen nueva de la cámara | 15,6 ms de GPU (p50); escriben 47 intermedios |
+| Fotogramas sin imagen nueva | 3,5 ms (p50); Core Image reutiliza los intermedios en caché |
+| Cadena de iconos (sourceOver ×N con el light leak) | 40 % del tiempo de shaders |
+| Controles de cristal (blendLayer ×9) y desenfoque variable del obturador | 31 % |
+| Cristal esmerilado y velos | 16 % |
+| Conversión de color de la imagen de la cámara | 7 % |
+| Todos los desenfoques gaussianos (reduce, blur, upsample) | < 0,5 % |
+| Hilo principal (Time-*) | 2 hangs de 1,3–1,4 s al arrancar; ~170 posibles retrasos de interacción de hasta 100 ms |
+
+Lo que más cuesta no son los desenfoques, sino las mezclas que Core Image fusiona en un kernel sobre la pantalla entera: cada píxel lee todas las capas. Las capas horneadas ya iban recortadas a su caja (texturas de 64 a 400 px), así que recortarlas no ganaría nada. Los 24 MiB por superficie son los intermedios de Core Image a pantalla completa en RGBAh (1216×2560×8 B), que los intermedios de 8 bits reducen a la mitad.
 
 ### Interruptores
 
-| Interruptor (clave de `UserDefaults`) | Qué hace | Estado | ¿Exacto? |
+| Interruptor (clave de `UserDefaults`) | Qué hace | En la app | ¿Exacto? |
 |---|---|---|---|
-| `FreyjaRenderOnlyOnChange` | Salta el fotograma si no hay fotograma nuevo de cámara, ni cambio de estado de escena o de foto de galería, ni horneados pendientes. | Hecho | Sí: no cambia ninguna imagen, solo cuántas se componen. |
-| `FreyjaSharedBlurPyramid` | Una pirámide de desenfoque a resolución reducida para el cristal, la luz de la cúpula y los efectos del obturador. | Solo el interruptor | — |
-| `FreyjaShutterInputCrop` | Los efectos del obturador (brillo y desenfoque variable) reciben solo su zona más 3,5 σ de cada desenfoque, no la pantalla entera. | Hecho | Sí: 0,000/255 frente al render actual. |
-| `FreyjaMergeNormalLayers` | Hornear juntas las capas normales consecutivas de cada control de cristal. | Solo el interruptor | — |
-| `FreyjaReducedIntermediates` | Intermedios RGBA8 en lugar de RGBAh en el contexto del vídeo en vivo. | Hecho | No: 0,75/255 de RMS frente al render actual. |
+| `FreyjaRenderOnlyOnChange` | Salta el fotograma si no hay imagen nueva de la cámara, ni cambio del estado de escena o de la foto de la galería, ni horneados pendientes. Las animaciones y los gestos cambian el estado, así que se siguen dibujando a 60 fps. | Encendido | Sí: 0,000 |
+| `FreyjaShutterInputCrop` | Los efectos del obturador reciben solo su zona más 3,5 σ de cada desenfoque. | Encendido | Sí: 0,000 |
+| `FreyjaMergeNormalLayers` | Los iconos quietos (capas normales, source-over, que es asociativo) se hornean juntos por filas en la cola de horneado, por estado y orientación, y se componen con una lectura por fila. Los que se animan, al pulsar, encenderse o girar, o los que esperan su símbolo, se dibujan aparte. Overlay, trama y luminosidad no se fusionan porque no son asociativos. | Encendido | Redondeo: 0,019 |
+| `FreyjaLiveIntermediateCache` | Caché de intermedios en el contexto del vídeo en vivo. La fase 1 la había quitado, pero la traza muestra que abarata 4 veces los fotogramas sin imagen nueva, que durante una animación de la interfaz son la mitad. | Encendido | Sí: 0,000 |
+| `FreyjaReducedIntermediates` | Intermedios RGBA8 en lugar de RGBAh en el contexto del vídeo en vivo. | Encendido (aceptado) | No: 0,751 |
+| `FreyjaSharedBlurPyramid` | Pirámide de desenfoque compartida a resolución reducida. | Sin implementar, a propósito: los desenfoques son menos del 0,5 % de la GPU | — |
 
-Para encenderlos en la app, añade argumentos de lanzamiento en *Edit Scheme ▸ Run ▸ Arguments*, por ejemplo `-FreyjaShutterInputCrop YES`. En una traza de Instruments, ponlos en *Recording Options ▸ Arguments*.
+Para apagar uno en la app, añade en *Edit Scheme ▸ Run ▸ Arguments* el argumento con `NO`, por ejemplo `-FreyjaMergeNormalLayers NO`. Una clave que no está deja el valor de `appDefault`. En una traza de Instruments van en *Recording Options ▸ Arguments*.
 
 ### Banco de pruebas
 
@@ -68,37 +92,41 @@ xcodebuild -project Freyja.xcodeproj -scheme Freyja -destination 'platform=iOS S
   -only-testing:FreyjaTests/RenderOptimizationBench test
 ```
 
-`RenderOptimizationBench` (etiqueta `benchmark`) renderiza el estado del documento a 2× sin optimizaciones, con cada una por separado y con todas a la vez. Para cada configuración imprime en el registro de la prueba:
-- el RMS por región frente a la referencia de Pixelmator;
-- el RMS frente al render sin optimizaciones;
-- la mediana del tiempo de GPU del command buffer (`gpuEndTime − gpuStartTime`), con las configuraciones medidas por turnos.
+`RenderOptimizationBench` (etiqueta `benchmark`) renderiza el estado del documento a 2×:
+- sin optimizaciones;
+- con cada una por separado;
+- con todas;
+- con las de la app.
 
-Para medir en un iPhone, cambia el destino a `platform=iOS,id=<udid>`.
+Para cada configuración imprime el RMS por región frente a Pixelmator, el RMS frente al render sin optimizaciones y la mediana del tiempo de GPU, medidas por turnos.
 
-**Umbral aceptable:**
-- Ninguna región puede superar su límite de las pruebas de fidelidad (`MainScreenFidelityTests.regions`): 4/255 en general, 6/255 en la cúpula, el obturador y los iconos.
-- Una optimización que se presente como exacta debe dar 0 frente al render actual.
+El banco falla en dos casos:
+- si una optimización exacta cambia un píxel. La fusión de iconos admite 0,05/255 de redondeo;
+- si cualquier configuración supera el límite de una región en las pruebas de fidelidad: 4/255 en general, 6/255 en la cúpula, el obturador y los iconos.
 
-El banco falla si un interruptor sin efecto sobre una imagen fija cambia el render, o si el recorte del obturador sale de los límites.
+**Medida en el simulador (iPhone 18 Pro, iOS 27.2, 19/12/2026):**
 
-**Medida en el simulador (iPhone 18 Pro, iOS 27.2, 18/12/2026):** el tiempo de GPU del simulador no es representativo. Las configuraciones que aún no hacen nada dan entre 9,9 y 16,3 ms, cuando hacen exactamente el mismo trabajo, así que el ruido es de ±40 %.
+| Configuración | RMS frente al actual | Barra superior (límite 4) | Obturador (límite 6) | Total |
+|---|---|---|---|---|
+| ninguna | 0,000 | 3,895 | 3,595 | 2,931 |
+| RenderOnlyOnChange, ShutterInputCrop, LiveIntermediateCache, SharedBlurPyramid | 0,000 | 3,895 | 3,595 | 2,931 |
+| MergeNormalLayers | 0,019 | 3,894 | 3,596 | 2,931 |
+| ReducedIntermediates | 0,751 | 3,896 | 4,063 | 3,004 |
+| por omisión de la app | 0,751 | 3,896 | 4,063 | 3,004 |
 
-| Configuración | GPU ms | RMS frente al actual | Peor región frente a Pixelmator |
-|---|---|---|---|
-| ninguna | 16,3 | 0,000 | Barra superior 3,895 (límite 4) |
-| RenderOnlyOnChange | 15,8 | 0,000 | igual |
-| SharedBlurPyramid (sin implementar) | 10,4 | 0,000 | igual |
-| ShutterInputCrop | 11,2 | 0,000 | igual |
-| MergeNormalLayers (sin implementar) | 9,9 | 0,000 | igual |
-| ReducedIntermediates | 10,8 | 0,751 | Barra superior 3,896; obturador 4,06 (límite 6) |
-| todas | 8,6 | 0,751 | Barra superior 3,896 |
+El tiempo de GPU del simulador no sirve: va de 13 a 48 ms entre configuraciones que hacen el mismo trabajo. Además, el banco compone una imagen fija, que no puede mostrar lo que ganan la caché ni componer solo con cambios.
 
-### Qué hace falta para decidir
+### La siguiente traza de comprobación
 
-1. **Una traza Release en el iPhone 16** con *Metal System Trace* + *GPU Counters* + *Shader Timeline* + *Points of Interest*, siguiendo el recorrido de arriba:
-   - una con todos los interruptores apagados;
-   - otra con `-FreyjaRenderOnlyOnChange YES -FreyjaShutterInputCrop YES`.
-
-   Con ellas se ve qué kernels pesan (desenfoques del cristal, del obturador o mezclas) y si la pirámide compartida o la fusión de capas merecen implementarse.
-2. **El banco ejecutado en el iPhone,** con el destino del dispositivo, para tener tiempos de GPU reales por configuración.
-3. **Una decisión sobre `FreyjaReducedIntermediates`:** cambia 0,75/255 de media y queda dentro de los límites. ¿Se acepta esa pérdida en la vista previa, que nunca entra en los originales?
+1. Abre `Freyja-perf/Freyja.xcodeproj`, no el proyecto de `Freyja`, con el iPhone 16 como destino.
+2. *Product ▸ Profile* (⌘I). Compila en Release; confirma en *Edit Scheme ▸ Profile* que *Build Configuration* es *Release*.
+3. Plantilla *Metal System Trace*, con *Shader Timeline* y *GPU Counters* en *Recording Options*. Graba en modo *Immediate*, no *Windowed*: el modo con ventana solo guarda los últimos segundos.
+4. Recorrido de unos 30 s:
+   - 5 s quieto;
+   - abrir y cerrar la hoja de ajustes;
+   - pulsar el flash y Live;
+   - girar el teléfono;
+   - girar la rueda del zoom;
+   - hacer una foto.
+5. Una traza con todo por omisión. Otra con `-FreyjaMergeNormalLayers NO -FreyjaLiveIntermediateCache NO` en *Recording Options ▸ Arguments*, para ver cuánto ganan esas dos.
+6. Para comprobar que es la build buena: en la traza tiene que aparecer el hilo `Freyja.render`, los *Points of Interest* «Componer» y «Render CI», y ningún `Freyja.debug.dylib`.
