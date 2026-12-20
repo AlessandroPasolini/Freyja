@@ -14,7 +14,7 @@ nonisolated final class CameraCompositeRenderer {
     /// `nil`: lo que falta se hornea al pedirlo (pruebas, renders sueltos). Con cola, el render en vivo no espera: la escena
     /// y las capas de la app se hornean en ella y, mientras tanto, el fotograma sale sin ese elemento (o con el anterior).
     var bakeQueue: DispatchQueue?
-    /// Optimizaciones de la fase 2; apagadas salvo para medir (`RenderOptimizations`).
+    /// Optimizaciones de la fase 2. Por omisión ninguna, el render de referencia; la app pasa las suyas (`RenderOptimizations`).
     let optimizations: RenderOptimizations
     /// Falso si el último fotograma salió sin algún elemento, o con el de antes, porque aún se horneaba: el siguiente
     /// fotograma debe componerse aunque nada haya cambiado.

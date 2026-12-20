@@ -1,9 +1,9 @@
 import Foundation
 
-/// Interruptores de las optimizaciones de la fase 2 del perfilado (PERFILADO.md). Todos vienen apagados: con ellos apagados
-/// el render es exactamente el de siempre. Se encienden para medir, con argumentos de lanzamiento del esquema
-/// (`-FreyjaShutterInputCrop YES`) o con `defaults write` en el simulador; el banco de pruebas
-/// (`RenderOptimizationBench`) compara cada uno con la referencia de Pixelmator y con el render sin ellos.
+/// Interruptores de las optimizaciones de la fase 2 del perfilado (PERFILADO.md). En la app, los que han pasado el banco
+/// vienen encendidos (`appDefault`); los demás, apagados. Cada uno se cambia con un argumento de lanzamiento del esquema
+/// (`-FreyjaShutterInputCrop NO`) o con `defaults write` en el simulador. Las pruebas de fidelidad usan `none`, el render
+/// de referencia; el banco de pruebas (`RenderOptimizationBench`) compara cada interruptor con Pixelmator y con `none`.
 nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvertible {
     /// Componer solo cuando cambia algo: un fotograma nuevo de la cámara, el estado de escena o la foto de la galería, o
     /// mientras quede algún horneado por terminar. Sin cambios se salta el fotograma y la pantalla conserva el anterior.
@@ -22,6 +22,10 @@ nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvert
 
     static let none = RenderOptimizations()
 
+    /// Lo que usa la app si no se dice otra cosa: las que han quedado dentro de los límites de fidelidad (PERFILADO.md).
+    static let appDefault = RenderOptimizations(rendersOnlyOnChange: true, cropsShutterEffectInput: true,
+                                                usesReducedIntermediates: true)
+
     /// Cada interruptor con su clave de `UserDefaults` (y de argumento de lanzamiento), en el orden del banco.
     static let switches: [(key: String, keyPath: WritableKeyPath<RenderOptimizations, Bool>)] = [
         ("FreyjaRenderOnlyOnChange", \.rendersOnlyOnChange),
@@ -31,10 +35,12 @@ nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvert
         ("FreyjaReducedIntermediates", \.usesReducedIntermediates),
     ]
 
-    /// `UserDefaults` incluye los argumentos de lanzamiento `-Clave valor`.
-    static func fromDefaults(_ defaults: UserDefaults = .standard) -> RenderOptimizations {
-        var options = RenderOptimizations()
-        for (key, keyPath) in switches { options[keyPath: keyPath] = defaults.bool(forKey: key) }
+    /// `UserDefaults` incluye los argumentos de lanzamiento `-Clave valor`; una clave que no está deja el valor de `base`.
+    static func fromDefaults(_ defaults: UserDefaults = .standard, base: RenderOptimizations = .appDefault) -> RenderOptimizations {
+        var options = base
+        for (key, keyPath) in switches where defaults.object(forKey: key) != nil {
+            options[keyPath: keyPath] = defaults.bool(forKey: key)
+        }
         return options
     }
 
