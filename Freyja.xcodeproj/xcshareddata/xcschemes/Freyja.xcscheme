@@ -72,11 +72,11 @@
       <CommandLineArguments>
          <CommandLineArgument
             argument = "-FreyjaRenderOnlyOnChange NO"
-            isEnabled = "YES">
+            isEnabled = "NO">
          </CommandLineArgument>
          <CommandLineArgument
             argument = "-FreyjaShutterInputCrop NO"
-            isEnabled = "YES">
+            isEnabled = "NO">
          </CommandLineArgument>
       </CommandLineArguments>
    </LaunchAction>
