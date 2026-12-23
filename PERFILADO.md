@@ -84,7 +84,19 @@ Lo que más cuesta no son los desenfoques, sino las mezclas que Core Image fusio
 
 - Es una traza de cada. Con cajas, la GPU pasó cerca del 10 % del tiempo a una frecuencia algo mayor.
 - Con las cajas encendidas, apagar la fusión de iconos y la caché sube los shaders de 4,5 a 5,7 ms.
-- Lo más caro pasó a ser el tramo final del recorrido, atribuido a la rueda del zoom (~17 ms por fotograma), y la hoja de ajustes (~15 ms), que mezclaban sus capas en la pantalla entera. Por eso van ahora también en cajas; su ganancia en el iPhone está sin medir.
+- Lo más caro pasó a ser el tramo final del recorrido, atribuido a la rueda del zoom (~17 ms por fotograma), y la hoja de ajustes (~15 ms), que mezclaban sus capas en la pantalla entera. Por eso van ahora también en cajas.
+
+Con la rueda y la hoja también en cajas (`Default-Wheel`, misma noche), media por fotograma frente a `Default`:
+
+| | GPU antes | GPU ahora | Shaders antes | Shaders ahora |
+|---|---|---|---|---|
+| Hoja de ajustes | 14,8 ms | 10,1 ms | 10,4 ms | 3,5 ms |
+| Rueda del zoom | 16,0 ms | 11,0 ms | 9,5 ms | 6,0 ms |
+
+- En la rueda solo cuentan los fotogramas que la recalculan entera; los demás reutilizan intermedios de la caché.
+- Con la hoja abierta, la GPU fue algo más rápida de reloj en la segunda traza: parte de su mejora viene de ahí.
+- De media todo cabe en 16,7 ms (60 fps); aún se pasan fotogramas sueltos, sobre todo al abrir la hoja.
+- Lo que más cuesta ahora es el cristal esmerilado con los velos y la conversión de color de la cámara.
 
 ### Interruptores
 
@@ -146,5 +158,5 @@ El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones q
    - girar el teléfono;
    - girar la rueda del zoom;
    - hacer una foto.
-5. Una traza con todo por omisión, sin argumentos en *Edit Scheme ▸ Profile ▸ Arguments*. Se compara con `Default` (22/12/2026). Deja la hoja abierta y quieta 3 s, y gira la rueda del zoom sin parar otros 3 s: son los tramos que cambian.
+5. Una traza con todo por omisión, sin argumentos en *Edit Scheme ▸ Profile ▸ Arguments*. Se compara con `Default-Wheel` (22/12/2026). Deja la hoja abierta y quieta 3 s, y gira la rueda del zoom sin parar otros 3 s.
 6. Para comprobar que es la build buena: en la traza tiene que aparecer el hilo `Freyja.render`, los *Points of Interest* «Componer» y «Render CI», y ningún `Freyja.debug.dylib`.
