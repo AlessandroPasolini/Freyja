@@ -157,65 +157,50 @@ nonisolated final class CameraCompositeRenderer {
         // 4. Obturador
         let beforeShutter = output
         let shutterPress = pressTransform(.shutter, state: state, space: space)
-        output = CompositeKernels.sourceOver(base: output, layer: scene.shutterStack.transformed(by: shutterPress.transform))
+        let shutterStack = scene.shutterStack.transformed(by: shutterPress.transform)
+        let shutterVeil = scene.shutterVeil.image.transformed(by: shutterPress.transform)
+        let underEffects = CompositeKernels.sourceOver(base: output, layer: shutterStack)
         let clipCoverage = scene.rasterizer.coverage(sheet.shutter.clippedEffects.clipShape).transformed(by: shutterPress.transform)
         // Con el recorte de la fase 2, los efectos reciben solo la zona del obturador más el alcance de sus desenfoques
         let effectInput = optimizations.cropsShutterEffectInput
-            ? output.cropped(to: clipCoverage.extent.insetBy(dx: -Self.effectReach(sheet.shutter.clippedEffects.effects, space: space),
+            ? underEffects.cropped(to: clipCoverage.extent.insetBy(dx: -Self.effectReach(sheet.shutter.clippedEffects.effects, space: space),
                                                              dy: -Self.effectReach(sheet.shutter.clippedEffects.effects, space: space)))
-            : output
+            : underEffects
         let processed = scene.factory.apply(sheet.shutter.clippedEffects.effects, to: effectInput).cropped(to: clipCoverage.extent)
-        output = CompositeKernels.mixByCoverage(below: output, above: processed, coverage: clipCoverage)
-        output = CompositeKernels.blendLayer(base: output, layer: scene.shutterVeil.image.transformed(by: shutterPress.transform),
-                                             mode: scene.shutterVeil.mode, opacity: scene.shutterVeil.opacity)
+        output = composeInBox(shutterStack.extent.union(clipCoverage.extent).union(shutterVeil.extent), over: output, canvas: canvas) { base in
+            let stacked = CompositeKernels.sourceOver(base: base, layer: shutterStack)
+            let mixed = CompositeKernels.mixByCoverage(below: stacked, above: processed, coverage: clipCoverage)
+            return CompositeKernels.blendLayer(base: mixed, layer: shutterVeil, mode: scene.shutterVeil.mode, opacity: scene.shutterVeil.opacity)
+        }
 
-        // 5. Controles de cristal y miniatura de galería
-        for control in scene.glassControls {
+        // 5. Controles de cristal y miniatura de galería, y 6. iconos. Con las mezclas por cajas, el icono que va sobre un
+        // solo control se compone en la caja de ese control
+        let allIcons = iconLayers(state: state, scene: scene)
+        let controlExtents = scene.glassControls.map { control in
+            let transform = pressTransform(control.owner, state: state, space: space).transform
+            let thumbnailExtent = control.name == .gallery ? galleryThumbnail?.transformed(by: transform).extent : nil
+            return control.layers.reduce(thumbnailExtent ?? .null) { $0.union($1.image.transformed(by: transform).extent) }
+        }
+        let iconsByControl = optimizations.blendsControlsInBoxes
+            ? Self.iconsByControl(iconExtents: allIcons.map(\.image.extent), controlExtents: controlExtents) : [:]
+        for (index, control) in scene.glassControls.enumerated() {
             let press = pressTransform(control.owner, state: state, space: space)
-            for layer in control.layers {
-                output = CompositeKernels.blendLayer(base: output, layer: layer.image.transformed(by: press.transform),
-                                                     mode: layer.mode, opacity: layer.opacity * press.opacity)
-            }
-            if control.name == .gallery, let thumbnail = galleryThumbnail {
-                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(thumbnail.transformed(by: press.transform), by: press.opacity))
-            }
-        }
-
-        // 6. Iconos con su halo o sombra: encendidos en amarillo (o rojo), oscurecidos al pulsar y girados según la orientación
-        // del teléfono. La app dibuja sus propios símbolos con la receta del documento; el estado del documento, los del .pxd
-        let iconRotation = CGFloat(-state.iconRotationDegrees * .pi / 180)  // horario en diseño (y hacia abajo) = negativo en Core Image
-        var iconLayers: [(key: IconLayerKey, image: CIImage)] = []
-        for (index, icon) in scene.icons.enumerated() {
-            let fallbacksBefore = iconFallbackCount
-            let press = pressTransform(icon.owner, state: state, space: space)
-            let symbol = state.iconSymbols[icon.owner]
-            guard var image = symbol.map({ appIcon(icon, symbol: $0, color: nil, scene: scene) }) ?? icon.image else { continue }
-            let active = CGFloat(min(max(state.activeAmount(of: icon.owner), 0), 1))
-            // Los iconos que la app dibuja con su propio símbolo pueden encenderse aunque el documento no tenga variante
-            // amarilla (el de ajustes de captura hace de pausa al grabar). En el estado del documento `active` es 0
-            if icon.activeImage != nil || symbol != nil, active > 0.0001 {
-                let color = state.tint(of: icon.owner) == .warning ? CameraMotionTokens.warningIconColor : CameraMotionTokens.activeIconColor
-                let activeImage = symbol.map { appIcon(icon, symbol: $0, color: color, scene: scene) } ?? icon.activeImage
-                if let activeImage {
-                    image = CompositeKernels.mixByCoverage(below: image, above: activeImage, coverage: CIImage(color: .white), scale: active)
+            let ownIcons = (iconsByControl[index] ?? []).map { allIcons[$0].image }
+            let box = ownIcons.reduce(controlExtents[index]) { $0.union($1.extent) }
+            output = composeInBox(box, over: output, canvas: canvas) { base in
+                var result = base
+                for layer in control.layers {
+                    result = CompositeKernels.blendLayer(base: result, layer: layer.image.transformed(by: press.transform),
+                                                         mode: layer.mode, opacity: layer.opacity * press.opacity)
                 }
+                if control.name == .gallery, let thumbnail = galleryThumbnail {
+                    result = CompositeKernels.sourceOver(base: result, layer: CompositeKernels.scaleOpacity(thumbnail.transformed(by: press.transform), by: press.opacity))
+                }
+                return ownIcons.reduce(result) { CompositeKernels.sourceOver(base: $0, layer: $1) }
             }
-            image = CompositeKernels.darken(image, by: press.darkening)
-            let rotation = abs(iconRotation) > 0.0001
-                ? CGAffineTransform(translationX: -icon.pivot.x, y: -icon.pivot.y)
-                    .concatenating(CGAffineTransform(rotationAngle: iconRotation))
-                    .concatenating(CGAffineTransform(translationX: icon.pivot.x, y: icon.pivot.y))
-                : .identity
-            let enabled = state.disabledIcons.contains(icon.owner) ? CameraMotionTokens.disabledIconOpacity : 1
-            let opacity = press.opacity * enabled * CGFloat(min(max(state.iconOpacity, 0), 1))
-            let transform = press.transform.concatenating(rotation)
-            let key = IconLayerKey(index: index, symbol: symbol, isFinal: iconFallbackCount == fallbacksBefore,
-                                   active: Double(active), tint: state.tint(of: icon.owner) == .warning,
-                                   darkening: Double(press.darkening), opacity: Double(opacity),
-                                   transform: [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].map(Double.init))
-            iconLayers.append((key, CompositeKernels.scaleOpacity(image.transformed(by: transform), by: opacity)))
         }
-        output = composeIcons(iconLayers, over: output, scene: scene)
+        let boxedIcons = Set(iconsByControl.values.joined())
+        output = composeIcons(allIcons.indices.filter { !boxedIcons.contains($0) }.map { allIcons[$0] }, over: output, scene: scene)
 
         // 7. Light leak del obturador (equivalente medido del preset LightLeakRigel)
         output = CompositeKernels.multiplyByTintMasked(output, tint: scene.leakTint.transformed(by: shutterPress.transform),
@@ -253,6 +238,70 @@ nonisolated final class CameraCompositeRenderer {
             output = composeSettingsSheet(over: output, space: space, state: state.settingsSheet)
         }
         return output.cropped(to: canvas)
+    }
+
+    /// Iconos con su halo o sombra: encendidos en amarillo (o rojo), oscurecidos al pulsar y girados según la orientación
+    /// del teléfono. La app dibuja sus propios símbolos con la receta del documento; el estado del documento, los del .pxd.
+    private func iconLayers(state: CameraSceneState, scene: PreparedScene) -> [(key: IconLayerKey, image: CIImage)] {
+        let space = scene.space
+        let iconRotation = CGFloat(-state.iconRotationDegrees * .pi / 180)  // horario en diseño (y hacia abajo) = negativo en Core Image
+        var iconLayers: [(key: IconLayerKey, image: CIImage)] = []
+        for (index, icon) in scene.icons.enumerated() {
+            let fallbacksBefore = iconFallbackCount
+            let press = pressTransform(icon.owner, state: state, space: space)
+            let symbol = state.iconSymbols[icon.owner]
+            guard var image = symbol.map({ appIcon(icon, symbol: $0, color: nil, scene: scene) }) ?? icon.image else { continue }
+            let active = CGFloat(min(max(state.activeAmount(of: icon.owner), 0), 1))
+            // Los iconos que la app dibuja con su propio símbolo pueden encenderse aunque el documento no tenga variante
+            // amarilla (el de ajustes de captura hace de pausa al grabar). En el estado del documento `active` es 0
+            if icon.activeImage != nil || symbol != nil, active > 0.0001 {
+                let color = state.tint(of: icon.owner) == .warning ? CameraMotionTokens.warningIconColor : CameraMotionTokens.activeIconColor
+                let activeImage = symbol.map { appIcon(icon, symbol: $0, color: color, scene: scene) } ?? icon.activeImage
+                if let activeImage {
+                    image = CompositeKernels.mixByCoverage(below: image, above: activeImage, coverage: CIImage(color: .white), scale: active)
+                }
+            }
+            image = CompositeKernels.darken(image, by: press.darkening)
+            let rotation = abs(iconRotation) > 0.0001
+                ? CGAffineTransform(translationX: -icon.pivot.x, y: -icon.pivot.y)
+                    .concatenating(CGAffineTransform(rotationAngle: iconRotation))
+                    .concatenating(CGAffineTransform(translationX: icon.pivot.x, y: icon.pivot.y))
+                : .identity
+            let enabled = state.disabledIcons.contains(icon.owner) ? CameraMotionTokens.disabledIconOpacity : 1
+            let opacity = press.opacity * enabled * CGFloat(min(max(state.iconOpacity, 0), 1))
+            let transform = press.transform.concatenating(rotation)
+            let key = IconLayerKey(index: index, symbol: symbol, isFinal: iconFallbackCount == fallbacksBefore,
+                                   active: Double(active), tint: state.tint(of: icon.owner) == .warning,
+                                   darkening: Double(press.darkening), opacity: Double(opacity),
+                                   transform: [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].map(Double.init))
+            iconLayers.append((key, CompositeKernels.scaleOpacity(image.transformed(by: transform), by: opacity)))
+        }
+        return iconLayers
+    }
+
+    /// Aplica `blend` sobre `base`. Con `blendsControlsInBoxes`, solo dentro de `extent` (las capas ya traen el margen de su
+    /// halo o sombra) llevado a píxeles enteros: la caja se calcula en su propio intermedio y se pone encima con source-over.
+    /// Core Image no puede entonces fusionar esas mezclas en el kernel que recorre la pantalla entera. La base es opaca, así
+    /// que la caja también, y source-over la sustituye tal cual.
+    private func composeInBox(_ extent: CGRect, over base: CIImage, canvas: CGRect, blend: (CIImage) -> CIImage) -> CIImage {
+        guard optimizations.blendsControlsInBoxes else { return blend(base) }
+        let box = extent.integral.intersection(canvas)
+        guard !box.isEmpty else { return base }
+        return CompositeKernels.sourceOver(base: base, layer: blend(base.cropped(to: box)).cropped(to: box).insertingIntermediate())
+    }
+
+    /// Qué iconos (por índice) se pueden componer en la caja de cada control sin cambiar el resultado: los que tocan un solo
+    /// control y ningún otro icono. Los demás se dibujan después de todos los controles, como en el documento.
+    nonisolated static func iconsByControl(iconExtents: [CGRect], controlExtents: [CGRect]) -> [Int: [Int]] {
+        var result: [Int: [Int]] = [:]
+        // Las cajas crecen a píxeles enteros: se comparan ya redondeadas
+        let icons = iconExtents.map(\.integral), controls = controlExtents.map(\.integral)
+        for (index, extent) in icons.enumerated() {
+            let touched = controls.indices.filter { controls[$0].intersects(extent) }
+            let touchesAnotherIcon = icons.indices.contains { $0 != index && icons[$0].intersects(extent) }
+            if touched.count == 1, !touchesAnotherIcon { result[touched[0], default: []].append(index) }
+        }
+        return result
     }
 
     /// Solo la hoja de ajustes sobre una base ya compuesta. La prueba de fidelidad la usa sobre la foto aplanada de CámaraMenú.pxd.

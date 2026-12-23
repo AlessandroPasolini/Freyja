@@ -75,9 +75,10 @@ struct RenderOptimizationBench {
 
         for measurement in measurements {
             let optimizations = configurations.first { $0.0 == measurement.name }!.1
-            // Las exactas no cambian ni un píxel; la fusión de iconos, solo el redondeo de hornear la pila en medio flotante
+            // Las exactas no cambian ni un píxel; la fusión de iconos y las cajas, solo el redondeo a medio flotante
             if !optimizations.usesReducedIntermediates {
-                let tolerance = optimizations.mergesNormalLayers ? Self.mergeRoundingTolerance255 : 0
+                let tolerance = (optimizations.mergesNormalLayers ? Self.mergeRoundingTolerance255 : 0)
+                    + (optimizations.blendsControlsInBoxes ? ControlBoxTests.roundingTolerance255 : 0)
                 #expect(measurement.againstBaseline <= tolerance,
                         "\(measurement.name) cambia el render: \(measurement.againstBaseline)/255 (tolerancia \(tolerance))")
             }

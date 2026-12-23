@@ -25,12 +25,17 @@ nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvert
     /// Intermedios de 8 bits (RGBA8) en el contexto del vídeo en vivo en lugar de medio flotante (RGBAh). No es exacto:
     /// pierde precisión en los desenfoques y las mezclas encadenadas.
     var usesReducedIntermediates = false
+    /// Calcular las mezclas de cada control de cristal (con su icono) y las del obturador solo dentro de su caja, en un
+    /// intermedio propio, en lugar de fusionarlas en un kernel que recorre la pantalla entera leyendo todas las capas.
+    /// Exacta salvo el redondeo de guardar la caja en el formato de los intermedios.
+    var blendsControlsInBoxes = false
 
     static let none = RenderOptimizations()
 
     /// Lo que usa la app si no se dice otra cosa: las que han quedado dentro de los límites de fidelidad (PERFILADO.md).
     static let appDefault = RenderOptimizations(rendersOnlyOnChange: true, cropsShutterEffectInput: true, mergesNormalLayers: true,
-                                                cachesLiveIntermediates: true, usesReducedIntermediates: true)
+                                                cachesLiveIntermediates: true, usesReducedIntermediates: true,
+                                                blendsControlsInBoxes: true)
 
     /// Cada interruptor con su clave de `UserDefaults` (y de argumento de lanzamiento), en el orden del banco.
     static let switches: [(key: String, keyPath: WritableKeyPath<RenderOptimizations, Bool>)] = [
@@ -40,6 +45,7 @@ nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvert
         ("FreyjaMergeNormalLayers", \.mergesNormalLayers),
         ("FreyjaReducedIntermediates", \.usesReducedIntermediates),
         ("FreyjaLiveIntermediateCache", \.cachesLiveIntermediates),
+        ("FreyjaControlBoxes", \.blendsControlsInBoxes),
     ]
 
     /// `UserDefaults` incluye los argumentos de lanzamiento `-Clave valor`; una clave que no está deja el valor de `base`.

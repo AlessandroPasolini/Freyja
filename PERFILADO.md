@@ -81,6 +81,7 @@ Lo que más cuesta no son los desenfoques, sino las mezclas que Core Image fusio
 | `FreyjaMergeNormalLayers` | Los iconos quietos (capas normales, source-over, que es asociativo) se hornean juntos por filas en la cola de horneado, por estado y orientación, y se componen con una lectura por fila. Los que se animan, al pulsar, encenderse o girar, o los que esperan su símbolo, se dibujan aparte. Overlay, trama y luminosidad no se fusionan porque no son asociativos. | Encendido | Redondeo: 0,019 |
 | `FreyjaLiveIntermediateCache` | Caché de intermedios en el contexto del vídeo en vivo. La fase 1 la había quitado, pero la traza muestra que abarata 4 veces los fotogramas sin imagen nueva, que durante una animación de la interfaz son la mitad. | Encendido | Sí: 0,000 |
 | `FreyjaReducedIntermediates` | Intermedios RGBA8 en lugar de RGBAh en el contexto del vídeo en vivo. | Encendido (aceptado) | No: 0,751 |
+| `FreyjaControlBoxes` | Las mezclas de cada control de cristal, con su miniatura y su icono, y las del obturador (pila, efectos desenfocados y velo) se calculan solo en su caja: la unión de sus capas, que ya traen el margen del halo, a píxeles enteros. Cada caja es un intermedio que se pone encima con source-over. Los iconos que no van sobre un solo control, como los de la barra superior, siguen por filas. El light leak sigue a pantalla completa. | Encendido | Redondeo: 0,019 |
 | `FreyjaSharedBlurPyramid` | Pirámide de desenfoque compartida a resolución reducida. | Sin implementar, a propósito: los desenfoques son menos del 0,5 % de la GPU | — |
 
 Para apagar uno en la app, añade en *Edit Scheme ▸ Run ▸ Arguments* el argumento con `NO`, por ejemplo `-FreyjaMergeNormalLayers NO`. Una clave que no está deja el valor de `appDefault`. En una traza de Instruments van en *Recording Options ▸ Arguments*.
@@ -101,20 +102,21 @@ xcodebuild -project Freyja.xcodeproj -scheme Freyja -destination 'platform=iOS S
 Para cada configuración imprime el RMS por región frente a Pixelmator, el RMS frente al render sin optimizaciones y la mediana del tiempo de GPU, medidas por turnos.
 
 El banco falla en dos casos:
-- si una optimización exacta cambia un píxel. La fusión de iconos admite 0,05/255 de redondeo;
+- si una optimización exacta cambia un píxel. La fusión de iconos y las cajas admiten 0,05/255 de redondeo cada una;
 - si cualquier configuración supera el límite de una región en las pruebas de fidelidad: 4/255 en general, 6/255 en la cúpula, el obturador y los iconos.
 
-**Medida en el simulador (iPhone 18 Pro, iOS 27.2, 19/12/2026):**
+**Medida en el simulador (iPhone 18 Pro, iOS 27.3, 22/12/2026; sin las cajas, igual que en iOS 27.2):**
 
 | Configuración | RMS frente al actual | Barra superior (límite 4) | Obturador (límite 6) | Total |
 |---|---|---|---|---|
 | ninguna | 0,000 | 3,895 | 3,595 | 2,931 |
 | RenderOnlyOnChange, ShutterInputCrop, LiveIntermediateCache, SharedBlurPyramid | 0,000 | 3,895 | 3,595 | 2,931 |
 | MergeNormalLayers | 0,019 | 3,894 | 3,596 | 2,931 |
+| ControlBoxes | 0,019 | 3,894 | 3,596 | 2,931 |
 | ReducedIntermediates | 0,751 | 3,896 | 4,063 | 3,004 |
-| por omisión de la app | 0,751 | 3,896 | 4,063 | 3,004 |
+| por omisión de la app, con las cajas | 0,751 | 3,896 | 4,064 | 3,004 |
 
-El tiempo de GPU del simulador no sirve: va de 13 a 48 ms entre configuraciones que hacen el mismo trabajo. Además, el banco compone una imagen fija, que no puede mostrar lo que ganan la caché ni componer solo con cambios.
+El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones que hacen el mismo trabajo. Además, el banco compone una imagen fija, que no puede mostrar lo que ganan la caché ni componer solo con cambios.
 
 ### La siguiente traza de comprobación
 
@@ -128,5 +130,9 @@ El tiempo de GPU del simulador no sirve: va de 13 a 48 ms entre configuraciones 
    - girar el teléfono;
    - girar la rueda del zoom;
    - hacer una foto.
-5. Una traza con todo por omisión. Otra con `-FreyjaMergeNormalLayers NO -FreyjaLiveIntermediateCache NO` en *Recording Options ▸ Arguments*, para ver cuánto ganan esas dos.
+5. Dos trazas, con el mismo recorrido y el teléfono a la misma temperatura:
+   - `Cajas-YES`: todo por omisión, sin argumentos;
+   - `Cajas-NO`: con `-FreyjaControlBoxes NO`.
+
+   Los argumentos se marcan en *Edit Scheme ▸ Profile ▸ Arguments*. Desmarca antes los de la comparación anterior (`-FreyjaMergeNormalLayers NO` y `-FreyjaLiveIntermediateCache NO`).
 6. Para comprobar que es la build buena: en la traza tiene que aparecer el hilo `Freyja.render`, los *Points of Interest* «Componer» y «Render CI», y ningún `Freyja.debug.dylib`.
