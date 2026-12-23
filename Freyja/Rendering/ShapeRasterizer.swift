@@ -3,8 +3,11 @@ import CoreImage
 import Foundation
 
 /// Cobertura antialias de cada forma como imagen blanca premultiplicada (rgb = a = cobertura), sin gestión de color.
-final class ShapeRasterizer {
+/// Lo usan el hilo de render y la cola de horneado a la vez.
+// @unchecked: las cachés solo se leen y escriben con `lock`; el rasterizado no comparte estado entre llamadas.
+nonisolated final class ShapeRasterizer: @unchecked Sendable {
     let space: DesignSpace
+    private let lock = NSLock()
     private var coverageCache: [ShapeTag: CIImage] = [:]
     private var symbolCoverageCache: [String: CIImage] = [:]
     private var textCoverageCache: [String: (image: CIImage, length: CGFloat)] = [:]
@@ -15,7 +18,7 @@ final class ShapeRasterizer {
     }
 
     func coverage(_ tag: ShapeTag) -> CIImage {
-        if let cached = coverageCache[tag] { return cached }
+        if let cached = lock.withLock({ coverageCache[tag] }) { return cached }
         let token = CameraShapes[tag]
         let image = rasterize("\(tag)", bounds: token.bounds, strokeWidth: token.kind.strokeWidth) { context in
             if let glyph = token.nativeGlyph {
@@ -33,7 +36,7 @@ final class ShapeRasterizer {
                 }
             }
         }
-        coverageCache[tag] = image
+        lock.withLock { coverageCache[tag] = image }
         return image
     }
 
@@ -44,7 +47,7 @@ final class ShapeRasterizer {
                   quarterTurnsClockwise: Int = Int((CameraMotionTokens.documentIconRotationDegrees / 90).rounded())) -> CIImage {
         let turns = quarterTurnsClockwise
         let key = "\(tag.rawValue)|\(name)|\(turns)"
-        if let cached = symbolCoverageCache[key] { return cached }
+        if let cached = lock.withLock({ symbolCoverageCache[key] }) { return cached }
         let token = CameraShapes[tag]
         guard let documentGlyph = token.nativeGlyph else { preconditionFailure("\(tag) no es un icono con glifo nativo") }
         // Una variante puede ser más ancha que el glifo del documento: se deja margen alrededor de su caja
@@ -53,7 +56,7 @@ final class ShapeRasterizer {
             NativeGlyphDrawing.drawSymbol(named: name, weight: CameraMotionTokens.appSymbolWeight, quarterTurnsClockwise: turns,
                                           sizedLike: documentGlyph, in: token.bounds, context: context)
         }
-        symbolCoverageCache[key] = image
+        lock.withLock { symbolCoverageCache[key] = image }
         return image
     }
 
@@ -64,7 +67,7 @@ final class ShapeRasterizer {
     func coverage(_ tag: ShapeTag, appText string: String, capHeight requestedCapHeight: CGFloat? = nil,
                   weight: GlyphWeight = .regular, tracking: CGFloat = 0, maxWidth: CGFloat = .infinity) -> CIImage {
         let key = "app|\(tag.rawValue)|\(string)|\(requestedCapHeight ?? -1)|\(weight.rawValue)|\(tracking)|\(maxWidth)"
-        if let cached = textCoverageCache[key] { return cached.image }
+        if let cached = lock.withLock({ textCoverageCache[key] }) { return cached.image }
         let bounds = CameraShapes[tag].bounds
         var capHeight = requestedCapHeight ?? bounds.height
         var outline = NativeGlyphDrawing.textOutline(string, capHeight: capHeight, weight: weight, tracking: tracking)
@@ -84,7 +87,7 @@ final class ShapeRasterizer {
             context.addPath(placed)
             context.fillPath(using: .winding)
         }
-        textCoverageCache[key] = (image, ink.width)
+        lock.withLock { textCoverageCache[key] = (image, ink.width) }
         return image
     }
 
@@ -93,7 +96,7 @@ final class ShapeRasterizer {
     /// origen de píxeles y baja, centrado a lo ancho en la altura de mayúscula. `length` es lo que ocupa, en puntos de diseño.
     func radialTextCoverage(_ string: String, capHeight: CGFloat) -> (image: CIImage, length: CGFloat) {
         let key = "\(string)|\(capHeight)"
-        if let cached = textCoverageCache[key] { return cached }
+        if let cached = lock.withLock({ textCoverageCache[key] }) { return cached }
         let outline = NativeGlyphDrawing.textOutline(string, capHeight: capHeight)
         let ink = outline.boundingBoxOfPath
         // De la línea de CoreText (u a lo largo, v hacia arriba) al diseño (y hacia abajo): u → y, v → x
@@ -106,18 +109,18 @@ final class ShapeRasterizer {
         }
         // El punto de diseño (0, 0) está en el borde superior del lienzo: se lleva al origen de píxeles
         let result = (image.transformed(by: CGAffineTransform(translationX: 0, y: -space.pixelExtent.height)), ink.width)
-        textCoverageCache[key] = result
+        lock.withLock { textCoverageCache[key] = result }
         return result
     }
 
     /// Cobertura de un trazado cualquiera en puntos de diseño (y hacia abajo), como las formas del documento.
     func coverage(of path: CGPath, named name: String) -> CIImage {
-        if let cached = pathCoverageCache[name] { return cached }
+        if let cached = lock.withLock({ pathCoverageCache[name] }) { return cached }
         let image = rasterize(name, bounds: path.boundingBoxOfPath, strokeWidth: nil) { context in
             context.addPath(path)
             context.fillPath(using: .winding)
         }
-        pathCoverageCache[name] = image
+        lock.withLock { pathCoverageCache[name] = image }
         return image
     }
 
@@ -155,7 +158,7 @@ final class ShapeRasterizer {
     }
 }
 
-private extension ShapeKind {
+private nonisolated extension ShapeKind {
     var strokeWidth: CGFloat? {
         if case .stroke(let width, _) = self { return width }
         return nil
@@ -163,7 +166,7 @@ private extension ShapeKind {
 }
 
 /// Imágenes de campo generadas en CPU (valores crudos, sin gestión de color).
-enum FieldImage {
+nonisolated enum FieldImage {
     static func make(pixelRect: CGRect, space: DesignSpace, value: (CGPoint) -> SIMD4<Float>) -> CIImage {
         let rect = pixelRect.integral
         let width = Int(rect.width), height = Int(rect.height)

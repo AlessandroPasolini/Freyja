@@ -3,6 +3,7 @@ import CoreImage
 import CoreLocation
 import Foundation
 import ImageIO
+import os
 import Photos
 
 /// Qué hace el obturador.
@@ -47,12 +48,17 @@ nonisolated struct OutputLook: Equatable, Sendable {
 nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCapturing, @unchecked Sendable,
                                           AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate,
                                           AVCapturePhotoCaptureDelegate {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Freyja", category: "Captura")
     private let session = AVCaptureSession()
     private let sessionQueue = DispatchQueue(label: "camera.session")
     /// Vídeo y audio llegan por la misma cola: así la grabación no necesita cerrojo.
     private let outputQueue = DispatchQueue(label: "camera.frames")
+    /// AVCapturePhotoOutput no deja elegir la cola de sus delegados y los llama en el hilo principal: el recorte, el filtro,
+    /// la codificación HEIF/JPEG y el guardado se hacen aquí, en orden de llegada.
+    private let photoQueue = DispatchQueue(label: "camera.photos", qos: .userInitiated)
     private let frameLock = NSLock()
     private var latestFrame: CIImage?
+    private var latestFrameSerial: UInt64 = 0
     /// Fotos en curso, por `uniqueID` de sus ajustes: la imagen y el vídeo de la Live Photo llegan por separado.
     private let pendingLock = NSLock()
     private var pendingPhotos: [Int64: PendingPhoto] = [:]
@@ -67,6 +73,10 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     /// pasa al gran angular, porque su 1 es el ultra gran angular.
     private var wideLensDeviceZoom: CGFloat = 1
     private var requestedZoom: CGFloat = 1
+    /// Quién recibe las lentes y los límites del zoom; se le avisa de nuevo cada vez que cambian (formato, modo, límites).
+    private var lensLayoutHandler: (@MainActor @Sendable (LensLayout) -> Void)?
+    private var publishedLensLayout: LensLayout?
+    private var zoomLimitObservations: [NSKeyValueObservation] = []
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
@@ -82,7 +92,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     private let locationTagger = LocationTagger()
 
     /// Recibe cada foto terminada, con el filtro y el recorte aplicados, para que la miniatura de la galería la muestre sin
-    /// leer la fototeca. Llega en la cola de AVFoundation.
+    /// leer la fototeca. Llega en la cola de procesado de fotos, fuera del hilo principal.
     func onPhotoCaptured(_ handler: @escaping @Sendable (Data) -> Void) {
         pendingLock.withLock { photoCapturedHandler = handler }
     }
@@ -151,6 +161,10 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
             applyPreset()
             enableLivePhotoIfSupported()
             session.commitConfiguration()
+            // El preajuste cambia el formato activo: el dispositivo vuelve a su zoom mínimo (el ultra gran angular) y los
+            // límites pueden ser otros. Sin esto la vista quedaba en 0,5× con la escala marcando el zoom de antes
+            publishLensLayout()
+            applyZoom()
         }
     }
 
@@ -181,6 +195,39 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         let deviceZoom = requestedZoom * wideLensDeviceZoom
         device.videoZoomFactor = min(max(deviceZoom, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
         device.unlockForConfiguration()
+    }
+
+    /// Calcula las lentes y los límites con el formato y los límites actuales y, si cambiaron, avisa al modelo.
+    /// Solo en sessionQueue.
+    private func publishLensLayout() {
+        guard let device = videoDevice, let handler = lensLayoutHandler else { return }
+        let layout = Self.lensLayout(of: device, wideLensDeviceZoom: wideLensDeviceZoom)
+        Self.logger.info("""
+            Zoom: \(device.deviceType.rawValue, privacy: .public) mín \(device.minAvailableVideoZoomFactor) \
+            máx \(device.maxAvailableVideoZoomFactor) formato \(device.activeFormat.videoMaxZoomFactor) \
+            cambios \(device.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue)) \
+            multiplicador \(device.displayVideoZoomFactorMultiplier) → escala hasta \(layout.maximumZoom)×
+            """)
+        guard layout != publishedLensLayout else { return }
+        publishedLensLayout = layout
+        Task { @MainActor in handler(layout) }
+    }
+
+    /// Los límites del zoom del dispositivo cambian al cambiar de formato y pueden cambiar con la sesión en marcha (por
+    /// ejemplo, si el sistema los restringe un tiempo): cada cambio se lleva a la escala y al zoom aplicado.
+    private func observeZoomLimits(of device: AVCaptureDevice) {
+        let changed: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            sessionQueue.async {
+                self.publishLensLayout()
+                self.applyZoom()
+            }
+        }
+        zoomLimitObservations = [
+            device.observe(\.maxAvailableVideoZoomFactor) { _, _ in changed() },
+            device.observe(\.minAvailableVideoZoomFactor) { _, _ in changed() },
+            device.observe(\.activeFormat) { _, _ in changed() },
+        ]
     }
 
     func capturePhoto(rotationAngle: CGFloat) {
@@ -252,6 +299,8 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
 
     // MARK: - Delegados de AVFoundation
 
+    var frameSerial: UInt64? { frameLock.withLock { latestFrameSerial } }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output is AVCaptureAudioDataOutput {
             recorder?.appendAudio(sampleBuffer)
@@ -261,6 +310,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         frameLock.lock()
         latestFrame = image
+        latestFrameSerial &+= 1
         frameLock.unlock()
         recorder?.appendVideo(sampleBuffer)
     }
@@ -268,9 +318,11 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
         guard error == nil, let data = photo.fileDataRepresentation() else { return }
         let id = photo.resolvedSettings.uniqueID
-        guard let pending = pendingLock.withLock({ pendingPhotos[id] }) else { return }
-        let processed = PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) ?? data
-        pendingLock.withLock { pendingPhotos[id]?.photoData = processed }
+        photoQueue.async { [self] in
+            guard let pending = pendingLock.withLock({ pendingPhotos[id] }) else { return }
+            let processed = CaptureSignposts.interval("PhotoLook") { PhotoLook.apply(pending.look, to: data, asHEIF: pending.isHEIF) } ?? data
+            pendingLock.withLock { pendingPhotos[id]?.photoData = processed }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL, duration: CMTime,
@@ -282,7 +334,13 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
     /// Llega la última: la foto (y su vídeo, si es Live Photo) se guarda junta en un solo elemento de Fotos.
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: (any Error)?) {
-        guard let pending = pendingLock.withLock({ pendingPhotos.removeValue(forKey: resolvedSettings.uniqueID) }) else { return }
+        // En la misma cola que el procesado: llega después de él, con la foto ya recortada y filtrada
+        let id = resolvedSettings.uniqueID
+        photoQueue.async { [self] in finishCapture(id) }
+    }
+
+    private func finishCapture(_ id: Int64) {
+        guard let pending = pendingLock.withLock({ pendingPhotos.removeValue(forKey: id) }) else { return }
         guard let data = pending.photoData else {
             if let movie = pending.livePhotoMovie { try? FileManager.default.removeItem(at: movie) }
             return
@@ -297,12 +355,13 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
 
     private func startSessionOnQueue(withAudio: Bool, lensLayout: @escaping @MainActor @Sendable (LensLayout) -> Void) {
         sessionQueue.async { [self] in
+            lensLayoutHandler = lensLayout
             guard configureIfNeeded(withAudio: withAudio) else { return }
-            if let device = videoDevice {
-                let layout = Self.lensLayout(of: device, wideLensDeviceZoom: wideLensDeviceZoom)
-                Task { @MainActor in lensLayout(layout) }
-            }
+            publishLensLayout()
             if !session.isRunning { session.startRunning() }
+            // Con la sesión en marcha los límites ya son los definitivos
+            publishLensLayout()
+            applyZoom()
         }
     }
 
@@ -318,8 +377,11 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         device.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
     }
 
-    /// Factor del dispositivo en el que entra el gran angular: el primer cambio de lente si la más corta es el ultra gran angular.
+    /// Factor del dispositivo que se muestra como 1× (24 mm). El sistema lo da con `displayVideoZoomFactorMultiplier`
+    /// (0,5 en una cámara virtual con ultra gran angular: su 1 es el 0,5×); si no, el primer cambio de lente.
     private static func wideLensDeviceZoom(of device: AVCaptureDevice) -> CGFloat {
+        let multiplier = device.displayVideoZoomFactorMultiplier
+        if multiplier > 0, multiplier.isFinite { return 1 / multiplier }
         guard hasUltraWide(device), let first = device.virtualDeviceSwitchOverVideoZoomFactors.first else { return 1 }
         return CGFloat(truncating: first)
     }
@@ -365,6 +427,7 @@ nonisolated final class CameraFeedSource: NSObject, BackgroundSource, MediaCaptu
         isConfigured = true
         // Se empieza en 1× (24 mm), no en el ultra gran angular de la cámara virtual
         wideLensDeviceZoom = Self.wideLensDeviceZoom(of: device)
+        observeZoomLimits(of: device)
         applyZoom()
         applyTorch()
         return true

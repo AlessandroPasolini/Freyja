@@ -9,7 +9,8 @@ import Testing
 @MainActor
 @Suite("Fidelidad de la pantalla principal", .tags(.fidelity))
 struct MainScreenFidelityTests {
-    private static let regions: [FidelityRegion] = [
+    /// También las usa el banco de la fase 2 (`RenderOptimizationBench`) como umbral de lo aceptable.
+    static let regions: [FidelityRegion] = [
         FidelityRegion(name: "Total", designRect: CGRect(x: 0, y: 0, width: 720, height: 1560), limit255: 4.0),
         FidelityRegion(name: "Foto sin interfaz", designRect: CGRect(x: 0, y: 220, width: 720, height: 750), limit255: 4.0),
         FidelityRegion(name: "Barra superior", designRect: CameraShapes[.scrimTop].bounds, limit255: 4.0),

@@ -2,7 +2,8 @@ import CoreImage
 import Foundation
 
 /// Construye y hornea (render único a bitmap) las capas estáticas: forma × color × cadena de efectos.
-final class LayerImageFactory {
+// @unchecked: sin estado mutable; CIContext admite renders desde varios hilos a la vez.
+nonisolated final class LayerImageFactory: @unchecked Sendable {
     /// Niveles uniformes de sigma para el desenfoque variable del tilt-shift.
     static let variableBlurLevelCount = 8
 
@@ -107,9 +108,11 @@ final class LayerImageFactory {
         let width = Int(extent.width), height = Int(extent.height)
         let bytesPerRow = width * 8
         var data = Data(count: bytesPerRow * height)
-        data.withUnsafeMutableBytes { buffer in
-            guard let baseAddress = buffer.baseAddress else { return }
-            context.render(image, toBitmap: baseAddress, rowBytes: bytesPerRow, bounds: extent, format: .RGBAh, colorSpace: nil)
+        RenderSignposts.interval("Hornear capa") {
+            data.withUnsafeMutableBytes { buffer in
+                guard let baseAddress = buffer.baseAddress else { return }
+                context.render(image, toBitmap: baseAddress, rowBytes: bytesPerRow, bounds: extent, format: .RGBAh, colorSpace: nil)
+            }
         }
         return CIImage(bitmapData: data, bytesPerRow: bytesPerRow, size: CGSize(width: width, height: height), format: .RGBAh, colorSpace: nil)
             .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
@@ -117,7 +120,7 @@ final class LayerImageFactory {
 }
 
 /// Halo bokeh de un círculo: convolución exacta con un disco antialias + anillo, calculada por perfil radial.
-enum BokehDiscHalo {
+nonisolated enum BokehDiscHalo {
     static func image(circle bounds: CGRect, color: RGBA, kernelRadiusPoints: CGFloat, ringAmount: CGFloat, ringSize: CGFloat,
                       space: DesignSpace) -> CIImage {
         precondition(abs(bounds.width - bounds.height) < 0.01, "bokehDisc está calibrado para formas circulares")

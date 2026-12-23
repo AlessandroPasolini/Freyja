@@ -104,6 +104,57 @@ struct SettingsSheetInteractionTests {
         #expect(model.scrollSettingsSheet(rows: 1))
     }
 
+    /// Con las opciones desplazadas, un arrastre continuo hacia abajo sin soltar primero las devuelve a las primeras filas
+    /// y luego, en el mismo gesto, baja la hoja: lo que se ve bajo el dedo avanza siempre hacia abajo, sin saltos.
+    @Test func aContinuousDragDownScrollsBackThenLowersTheSheetWithoutJumps() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        clock.now += 1
+        let pitch = SettingsSheetLayout.rowPitch
+        model.sheetDragChanged(translationY: -pitch)
+        model.sheetDragEnded(predictedTranslationY: -pitch)
+        clock.now += 1
+        #expect(model.settingsScrollOffset == pitch)
+
+        let travel = CameraMotionTokens.sheetTravel
+        var previous = -Double.infinity
+        var largestStep = 0.0
+        let step: CGFloat = 1.5
+        for index in 1...Int((pitch + travel * 0.4) / step) {
+            let translation = CGFloat(index) * step
+            model.sheetDragChanged(translationY: translation)
+            let sheet = model.sceneState(at: clock.now).settingsSheet
+            // Posición en pantalla del contenido: baja al desplazar hacia arriba las filas y al bajar la hoja
+            let position = -sheet.scrollOffset + (1 - sheet.presentation) * Double(travel)
+            #expect(position >= previous - 1e-9, "retrocede con \(translation): \(position) < \(previous)")
+            if previous.isFinite { largestStep = max(largestStep, position - previous) }
+            previous = position
+        }
+        #expect(largestStep <= Double(step) + 1e-6, "sin saltos: el contenido nunca avanza más que el dedo")
+        let sheet = model.sceneState(at: clock.now).settingsSheet
+        #expect(sheet.scrollOffset == 0)
+        #expect(abs(sheet.presentation - (1 - 0.4)) < 0.02, "la hoja baja desde donde el dedo dejó las filas")
+        model.sheetDragEnded(predictedTranslationY: pitch + travel * 0.4)
+        #expect(!model.isSettingsSheetShown, "pasado el umbral, se cierra")
+    }
+
+    /// Un gesto que el sistema cancela sin terminar no deja su punto de partida al siguiente.
+    @Test func aCancelledDragDoesNotLeakIntoTheNextOne() {
+        let (model, clock) = makeInteractionModel()
+        model.showSettingsSheet()
+        clock.now += 1
+        let pitch = SettingsSheetLayout.rowPitch
+        model.sheetDragChanged(translationY: -pitch)
+        model.sheetDragCancelled()
+        #expect(model.settingsScrollOffset == pitch, "se asienta donde estaba el dedo")
+        clock.now += 1
+        model.sheetDragChanged(translationY: pitch * 0.2)
+        #expect(abs(model.settingsScrollOffset - pitch * 0.8) < 1e-6, "el siguiente gesto parte de la fila asentada")
+        model.sheetDragEnded(predictedTranslationY: pitch * 0.2)
+        model.sheetDragCancelled()
+        #expect(model.settingsScrollOffset == pitch, "tras terminar, cancelar no hace nada")
+    }
+
     /// El indicador de desplazamiento solo se ve mientras las opciones se desplazan (decisión del autor, 19/12/2026).
     @Test func theScrollIndicatorShowsOnlyWhileScrolling() {
         let (model, _) = makeInteractionModel()

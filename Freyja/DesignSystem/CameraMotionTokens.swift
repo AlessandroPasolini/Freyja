@@ -29,15 +29,13 @@ nonisolated enum CameraMotionTokens {
 
     /// Grados de escala por cada duplicación del zoom: de 0,5× a 2× caben en la parte visible de la cúpula.
     static let zoomDialDegreesPerDoubling = 20.0
-    /// Las marcas cortas son la marca del documento acortada y más tenue; las de las lentes, la del documento tal cual.
+    /// Las marcas cortas son las de las lentes acortadas y más tenues (tamaños en `ZoomDialMetrics`).
     static let zoomDialMinorTickLength: CGFloat = 0.55
     static let zoomDialMinorTickOpacity: CGFloat = 0.55
-    /// La focal de la lectura actual va debajo del factor, más pequeña; su opacidad es la del diseño v2.
-    static let zoomDialFocalTextScale: CGFloat = 0.8
-    /// Hueco, en puntos de diseño, entre el factor y la focal a lo largo del radio.
-    static let zoomDialTextGap: CGFloat = 6
     /// Alrededor de la marca del centro el valor actual sustituye a los textos de las lentes, que se desvanecen.
     static let zoomDialCenterClearDegrees = 9.0
+    /// La rueda del zoom se desvanece a lo largo de estos grados antes de que sus marcas toquen la barra inferior.
+    static let zoomDialFadeDegrees = 14.0
     /// La escala sube desde detrás de la barra inferior al empezar a hacer zoom y se recoge cuando deja de usarse.
     static let dialAppear = MotionCurve(duration: 0.32, x1: 0.05, y1: 0.7, x2: 0.1, y2: 1.0)
     static let dialDisappear = MotionCurve(duration: 0.26, x1: 0.3, y1: 0.0, x2: 0.8, y2: 0.15)
@@ -86,6 +84,9 @@ nonisolated enum CameraMotionTokens {
     static let microphoneWarningDuration: Duration = .seconds(3)
     /// Tiempo que se ve el nombre de la proporción tras elegirla.
     static let aspectRatioLabelDuration: Duration = .seconds(1.6)
+    /// Del borde superior de la toma, o del área segura si la toma llega más arriba (la Dynamic Island), al nombre de la
+    /// proporción, en puntos de diseño.
+    static let aspectRatioLabelTopMargin: CGFloat = 15
     /// Líneas de la cuadrícula: blancas y semitransparentes, de un punto de vista de grosor.
     static let gridLineOpacity = 0.45
     static let gridLineWidth: CGFloat = 1

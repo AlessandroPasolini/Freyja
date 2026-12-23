@@ -99,11 +99,18 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     @ObservationIgnored private var optionPressAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var optionOnAmounts: [Int: AnimatedValue] = [:]
     @ObservationIgnored private var optionHighlightAmounts: [Int: AnimatedValue] = [:]
+    /// Glifo y nombre traducido de cada opción para los interruptores de `settingsOptionsOn`: solo cambian al encender o
+    /// apagar una, así que no se traducen ni pasan a mayúsculas en cada fotograma.
+    @ObservationIgnored private var optionContentsCache: (optionsOn: [Bool], contents: [Int: SettingsOptionContent])?
     @ObservationIgnored private var sheetDragStartPresentation: Double?
     /// Desplazamiento de las opciones de la hoja en puntos de diseño, animado para el render.
     @ObservationIgnored private var settingsScroll = AnimatedValue(0)
     /// Al empezar a desplazar las opciones, su desplazamiento de partida; `nil` si el arrastre mueve la hoja entera.
     @ObservationIgnored private var settingsScrollDragStart: CGFloat?
+    /// Traslación del gesto en el momento en que pasó de desplazar las opciones a bajar la hoja: la hoja cuenta desde ahí.
+    @ObservationIgnored private var sheetDragTranslationOrigin: CGFloat = 0
+    /// Última traslación del gesto, por si el sistema lo cancela sin terminarlo.
+    @ObservationIgnored private var lastSheetDragTranslation: CGFloat = 0
     @ObservationIgnored private var settingsScrollIndicatorHideTask: Task<Void, Never>?
     @ObservationIgnored private var isSheetDismissArmed = false
     @ObservationIgnored private var hapticSequence = 0
@@ -304,7 +311,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         let start = dialDragStartZoom ?? Double(zoomFactor)
         dialDragStartZoom = start
         showZoomDial()
-        let degrees = Double(translationX) / LensDialGeometry.dragRadius(track: CameraStyleSheet.lensDialTrack) * 180 / .pi
+        let degrees = Double(translationX) / ZoomDialMetrics.dragRadius * 180 / .pi
         setZoom(ZoomDialScale.zoom(from: start, turnedRightBy: degrees))
     }
 
@@ -488,6 +495,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         isSettingsSheetShown = false
         sheetDragStartPresentation = nil
         settingsScrollDragStart = nil
+        sheetDragTranslationOrigin = 0
         isSettingsScrollDragging = false
         hideSettingsScrollIndicator()
         optionPressAmounts = [:]
@@ -498,6 +506,7 @@ final class CameraInteractionModel: CameraSceneStateProvider {
     /// desplazada, recorre las filas de opciones; hacia abajo desde las primeras filas, baja la hoja para cerrarla.
     func sheetDragChanged(translationY: CGFloat) {
         guard isSettingsSheetShown else { return }
+        lastSheetDragTranslation = translationY
         if sheetDragStartPresentation == nil, settingsScrollDragStart == nil, maximumSettingsScroll > 0,
            translationY < 0 || settingsScrollOffset > 0 {
             settingsScrollDragStart = settingsScrollOffset
@@ -507,18 +516,29 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         if let start = settingsScrollDragStart {
             var offset = start - translationY
             let maximum = maximumSettingsScroll
-            // Más allá de los extremos, efecto goma como el de la hoja
-            if offset < 0 { offset *= CGFloat(CameraMotionTokens.sheetRubberBand) }
-            if offset > maximum { offset = maximum + (offset - maximum) * CGFloat(CameraMotionTokens.sheetRubberBand) }
-            settingsScroll.jump(to: Double(offset))
-            settingsScrollOffset = offset
-            return
+            if offset < 0, !reduceMotion {
+                // Ya en las primeras filas, el mismo gesto sigue bajando la hoja desde donde está el dedo, sin salto: el
+                // desplazamiento se queda en 0 y la hoja cuenta la traslación desde aquí
+                settingsScroll.jump(to: 0)
+                settingsScrollOffset = 0
+                settingsScrollDragStart = nil
+                isSettingsScrollDragging = false
+                hideSettingsScrollIndicator()
+                sheetDragTranslationOrigin = start
+            } else {
+                // Más allá de los extremos, efecto goma como el de la hoja
+                if offset < 0 { offset *= CGFloat(CameraMotionTokens.sheetRubberBand) }
+                if offset > maximum { offset = maximum + (offset - maximum) * CGFloat(CameraMotionTokens.sheetRubberBand) }
+                settingsScroll.jump(to: Double(offset))
+                settingsScrollOffset = offset
+                return
+            }
         }
         guard !reduceMotion else { return }
         let start = sheetDragStartPresentation ?? sheetPresentation.value(at: clock())
         sheetDragStartPresentation = start
         let travel = Double(CameraMotionTokens.sheetTravel)
-        var presentation = start - Double(translationY) / travel
+        var presentation = start - Double(translationY - sheetDragTranslationOrigin) / travel
         if presentation > 1 {
             presentation = 1 + (presentation - 1) * CameraMotionTokens.sheetRubberBand
         }
@@ -544,12 +564,21 @@ final class CameraInteractionModel: CameraSceneStateProvider {
         guard let start = sheetDragStartPresentation else { return }
         sheetDragStartPresentation = nil
         isSheetDismissArmed = false
-        let projected = start - Double(predictedTranslationY) / Double(CameraMotionTokens.sheetTravel)
+        let origin = sheetDragTranslationOrigin
+        sheetDragTranslationOrigin = 0
+        let projected = start - Double(predictedTranslationY - origin) / Double(CameraMotionTokens.sheetTravel)
         if 1 - projected >= CameraMotionTokens.sheetDismissFraction {
             hideSettingsSheet()
         } else {
             sheetPresentation.animate(to: 1, at: clock(), motion: CameraMotionTokens.sheetSettle)
         }
+    }
+
+    /// El sistema canceló el gesto sin terminarlo (otra vista lo tomó, la opción bajo el dedo dejó de recibir toques…):
+    /// se asienta como si el dedo se hubiera soltado donde estaba, para que el siguiente gesto no empiece con el anterior.
+    func sheetDragCancelled() {
+        guard settingsScrollDragStart != nil || sheetDragStartPresentation != nil else { return }
+        sheetDragEnded(predictedTranslationY: lastSheetDragTranslation)
     }
 
     /// Una fila más arriba o más abajo (acción de desplazamiento de VoiceOver). Devuelve si se movió.
@@ -641,12 +670,20 @@ final class CameraInteractionModel: CameraSceneStateProvider {
 
     /// Glifo y nombre de cada opción para el render, con el amarillo animado de los interruptores.
     private func settingsOptionContents(at time: TimeInterval) -> [Int: SettingsOptionContent] {
-        Dictionary(uniqueKeysWithValues: SettingsSheetOption.allCases.map { option in
-            let index = option.rawValue
-            return (index, SettingsOptionContent(glyph: option.glyph(isOn: settingsOptionsOn[index]),
-                                                 label: option.title.uppercased(),
-                                                 highlight: optionHighlightAmounts[index]?.value(at: time) ?? 0))
-        })
+        var contents: [Int: SettingsOptionContent]
+        if let cache = optionContentsCache, cache.optionsOn == settingsOptionsOn {
+            contents = cache.contents
+        } else {
+            contents = Dictionary(uniqueKeysWithValues: SettingsSheetOption.allCases.map { option in
+                let index = option.rawValue
+                return (index, SettingsOptionContent(glyph: option.glyph(isOn: settingsOptionsOn[index]), label: option.title.uppercased()))
+            })
+            optionContentsCache = (settingsOptionsOn, contents)
+        }
+        for (index, amount) in optionHighlightAmounts {
+            contents[index]?.highlight = amount.value(at: time)
+        }
+        return contents
     }
 
     // MARK: - Ajustes de captura

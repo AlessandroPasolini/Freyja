@@ -80,11 +80,11 @@ struct AppStateRenderTests {
         var state = CameraSceneState.designReference
         state.zoomDial = ZoomDialState(zoom: 2, layout: .fallback)
         let (image, context) = try render(state)
-        let tick = CameraShapes[.lensTickCenter].bounds
+        let tick = DesignV2StyleSheet.Zoom.centerTick.frame
         let center = color(at: CGPoint(x: tick.midX, y: tick.midY), in: image, context: context)
         #expect(center.x > 0.9 && center.y > 0.7 && center.z < 0.3, "amarillo: \(center)")
-        // Ningún píxel de la lectura amarilla sale de la cúpula, y alguno la colorea
-        let readout = CameraShapes[.lensLabelCenter].bounds
+        // La lectura amarilla queda bajo la marca, donde la pone el diseño v2, y la colorea
+        let readout = DesignV2StyleSheet.Zoom.currentFactorLabel.frame
         var yellowPixels = 0
         for y in stride(from: readout.minY, through: readout.maxY, by: 1) {
             let sample = color(at: CGPoint(x: readout.midX, y: y), in: image, context: context)

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Lo que cambia entre fotogramas aparte del fondo. Los valores ya llevan aplicadas sus curvas.
-nonisolated struct CameraSceneState: Sendable {
+nonisolated struct CameraSceneState: Sendable, Equatable {
     /// 0 = selector escondido bajo la barra inferior, 1 = en su sitio.
     var dialPresentation: Double
     /// Opacidad del selector; con «Reducir movimiento» la entrada es un fundido.
@@ -43,7 +43,7 @@ nonisolated struct CameraSceneState: Sendable {
 }
 
 /// Hoja de ajustes de CámaraMenú.pxd.
-nonisolated struct SettingsSheetState: Sendable {
+nonisolated struct SettingsSheetState: Sendable, Equatable {
     /// Desplazamiento del arrastre: 1 = en su sitio, 0 = un recorrido entero hacia abajo. Por encima de 1 sube un poco
     /// (efecto goma).
     var presentation: Double

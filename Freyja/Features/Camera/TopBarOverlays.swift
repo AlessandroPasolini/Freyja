@@ -32,6 +32,12 @@ struct FramingGridView: View {
 struct AspectRatioLabel: View {
     let option: AspectRatioOption
 
+    /// Borde superior del nombre, en puntos de vista: bajo el borde de la toma o, si la toma sube hasta detrás de la
+    /// Dynamic Island o la muesca, bajo el área segura, que se lee del dispositivo (no es un valor fijo).
+    static func top(captureFrameMinY: CGFloat, scale: CGFloat, safeAreaTop: CGFloat) -> CGFloat {
+        max(captureFrameMinY * scale, safeAreaTop) + CameraMotionTokens.aspectRatioLabelTopMargin * scale
+    }
+
     var body: some View {
         Text(verbatim: "\(option.displayName) · \(option.ratioText)")
             .font(.footnote.weight(.semibold))

@@ -1,5 +1,7 @@
 // Kernels de Core Image en Metal, con [[stitchable]]: se compilan como Metal normal y solo se enlazan con
 // MTLLINKER_FLAGS = -framework CoreImage. Sustituye a -fcikernel / -cikernel, la vía anterior, que Xcode marca como obsoleta.
+// En el simulador se enlazan sin -framework CoreImage (MTLLINKER_FLAGS[sdk=iphonesimulator*] vacío): desde iOS 27.3 su Core
+// Image rechaza los metallib que enlazan la biblioteca dinámica («not supported on this GPU») y resuelve los kernels sin ella.
 // Todas las operaciones trabajan sobre valores sRGB codificados (el CIContext usa extendedSRGB como espacio de trabajo).
 #include <CoreImage/CoreImage.h>
 using namespace metal;

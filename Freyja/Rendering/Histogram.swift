@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import Metal
 
 /// Histograma de la vista previa (diseño v2, paneles contextuales): rojo, verde, azul y luminancia en el mismo gráfico.
 /// Cada canal va normalizado a [0, 1] respecto al cubo más alto de los cuatro, para que se lean juntos. Se mide sobre la
@@ -38,23 +39,35 @@ nonisolated struct Histogram: Sendable, Equatable {
 }
 
 /// Mide el histograma de la imagen de fondo unas pocas veces por segundo, sobre una copia pequeña: basta para un gráfico
-/// de 32 barras y no carga el dibujo de cada fotograma.
-final class HistogramSampler {
+/// de 32 barras y no carga el dibujo de cada fotograma. La copia se codifica en su propio command buffer y el histograma se
+/// calcula cuando la GPU la termina: quien la pide no espera.
+// @unchecked: `lastSample` solo lo usa el hilo que llama a `sample`; `isSampling` va con `lock`.
+nonisolated final class HistogramSampler: @unchecked Sendable {
     /// Lado mayor de la copia que se mide, en píxeles.
     private static let sampleLongSide: CGFloat = 96
     private static let interval: TimeInterval = 0.1
 
     private let context: CIContext
+    private let commandQueue: MTLCommandQueue
     private var lastSample: TimeInterval = -.infinity
+    private let lock = NSLock()
+    private var isSampling = false
 
-    init(context: CIContext) {
+    init(context: CIContext, commandQueue: MTLCommandQueue) {
         self.context = context
+        self.commandQueue = commandQueue
     }
 
-    /// Devuelve un histograma nuevo si ha pasado el intervalo; si no, `nil`. `region` es la zona de la toma, en píxeles
-    /// del lienzo: las bandas negras de fuera no cuentan.
-    func sample(_ image: CIImage, region: CGRect, at time: TimeInterval) -> Histogram? {
-        guard time - lastSample >= Self.interval, !region.isEmpty else { return nil }
+    /// Si ha pasado el intervalo y no hay otra medida en curso, encarga una y llama a `completion` con el histograma
+    /// desde la cola de Metal. `region` es la zona de la toma, en píxeles del lienzo: las bandas negras de fuera no cuentan.
+    func sample(_ image: CIImage, region: CGRect, at time: TimeInterval, completion: @escaping @Sendable (Histogram) -> Void) {
+        guard time - lastSample >= Self.interval, !region.isEmpty else { return }
+        let canStart = lock.withLock {
+            guard !isSampling else { return false }
+            isSampling = true
+            return true
+        }
+        guard canStart else { return }
         lastSample = time
         let scale = Self.sampleLongSide / max(region.width, region.height)
         let width = max(Int((region.width * scale).rounded()), 1)
@@ -62,9 +75,30 @@ final class HistogramSampler {
         let small = image.cropped(to: region)
             .transformed(by: CGAffineTransform(translationX: -region.minX, y: -region.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        context.render(small, toBitmap: &bytes, rowBytes: width * 4, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-        return Histogram.compute(rgba: bytes, pixelCount: width * height)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderWrite, .shaderRead]
+        descriptor.storageMode = .shared
+        guard let texture = commandQueue.device.makeTexture(descriptor: descriptor),
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            lock.withLock { isSampling = false }
+            return
+        }
+        commandBuffer.label = "Freyja histograma"
+        let signpostState = RenderSignposts.begin("Histograma")
+        let destination = CIRenderDestination(mtlTexture: texture, commandBuffer: commandBuffer)
+        // Los mismos valores que antes daba el render a un bitmap RGBA8 en sRGB
+        destination.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+        _ = try? context.startTask(toRender: small, from: CGRect(x: 0, y: 0, width: width, height: height), to: destination, at: .zero)
+        // unsafe: tras completarse el command buffer nadie más usa la textura
+        nonisolated(unsafe) let readback = texture
+        commandBuffer.addCompletedHandler { [self] _ in
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            readback.getBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            let histogram = Histogram.compute(rgba: bytes, pixelCount: width * height)
+            lock.withLock { isSampling = false }
+            RenderSignposts.end("Histograma", signpostState)
+            completion(histogram)
+        }
+        commandBuffer.commit()
     }
 }

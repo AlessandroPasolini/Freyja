@@ -2,8 +2,18 @@ import CoreImage
 import Foundation
 import UIKit
 
+/// Cómo obtener una capa horneada que aún no está en la caché.
+nonisolated enum BakeMode: Sendable {
+    /// Se hornea en el momento, en el hilo que la pide (pruebas, renders sueltos).
+    case immediately
+    /// Se encarga a la cola y entretanto se devuelve `nil`: el render en vivo nunca espera a un horneado.
+    case inBackground(DispatchQueue)
+}
+
 /// Todo lo que no depende del fondo ni del estado de interacción, horneado una vez por tamaño de render.
-final class PreparedScene {
+/// Las capas que dependen de lo que elige la app (símbolos, textos) se hornean al pedirlas, aquí o en la cola de horneado.
+// @unchecked: lo inmutable se fija en `init`; las cachés solo se tocan con `lock`.
+nonisolated final class PreparedScene: @unchecked Sendable {
     struct BlendedLayer {
         let image: CIImage
         let mode: BlendMode
@@ -62,8 +72,12 @@ final class PreparedScene {
     let glassControls: [GlassControl]
     let icons: [Icon]
     let dialTick: CIImage
-    /// La marca del documento en amarillo: la marca fija del centro de la escala del zoom (diseño v2, MainZoom).
-    let dialCenterTick: CIImage
+    /// Las marcas de la escala del zoom: la receta de la marca del documento al largo del diseño v2 (MainZoom), con el mismo
+    /// extremo exterior. La amarilla es la marca fija del centro.
+    let zoomDialTick: CIImage
+    let zoomDialCenterTick: CIImage
+    /// El círculo de la rueda del zoom: recorta su escala y lleva el cristal y el oscurecido de la rueda.
+    let zoomWheelCoverage: CIImage
     let dialLabel: CIImage
     /// Receta de los textos del selector: la escala del zoom escribe sus textos con ella.
     let dialLabelToken: StyledLayerToken
@@ -129,7 +143,12 @@ final class PreparedScene {
                         pivot: CGPoint(x: center.x.rounded(), y: center.y.rounded()))
         }
         dialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken))
-        dialCenterTick = layerFactory.bake(layerFactory.flattenedNormalLayer(PreparedScene.variant(of: tickToken, color: CameraMotionTokens.activeIconColor)))
+        zoomWheelCoverage = shapeRasterizer.coverage(of: CGPath(ellipseIn: ZoomDialMetrics.wheelFrame, transform: nil),
+                                                     named: "rueda del zoom")
+        let zoomTickCoverage = PreparedScene.zoomDialTickCoverage(rasterizer: shapeRasterizer)
+        zoomDialTick = layerFactory.bake(layerFactory.flattenedNormalLayer(tickToken, coverage: zoomTickCoverage))
+        zoomDialCenterTick = layerFactory.bake(layerFactory.flattenedNormalLayer(
+            PreparedScene.variant(of: tickToken, color: CameraMotionTokens.activeIconColor), coverage: zoomTickCoverage))
         dialLabel = layerFactory.bake(layerFactory.flattenedNormalLayer(labelToken))
         dialLabelToken = labelToken
         dialVisibleRect = CGRect(x: extent.minX, y: extent.height - barTop, width: extent.width, height: barTop)
@@ -155,38 +174,91 @@ final class PreparedScene {
             })
     }
 
+    /// La marca central del documento (trazo y remate redondo) alargada hacia dentro hasta `ZoomDialMetrics.tickLength`.
+    private static func zoomDialTickCoverage(rasterizer: ShapeRasterizer) -> CIImage {
+        let token = CameraShapes[.lensTickCenter]
+        guard case .stroke(let lineWidth, let lineCap) = token.kind else { preconditionFailure("La marca del selector es un trazo") }
+        let line = CGMutablePath()
+        line.move(to: CGPoint(x: token.bounds.midX, y: token.bounds.minY))
+        line.addLine(to: CGPoint(x: token.bounds.midX, y: token.bounds.minY + ZoomDialMetrics.tickLength))
+        return rasterizer.coverage(of: line.copy(strokingWithWidth: lineWidth, lineCap: lineCap, lineJoin: .round, miterLimit: 10),
+                                   named: "marca de la escala del zoom")
+    }
+
     /// Relleno y halo en el color de encendido; la opacidad y el desenfoque del halo no cambian.
     private static func variant(of token: StyledLayerToken, color: RGBA) -> StyledLayerToken {
         StyledLayerToken(shape: token.shape, color: color, blend: token.blend, opacity: token.opacity, effects: token.effects,
                                 shadows: token.shadows.map { ShadowToken(color: color, opacity: $0.opacity, sigma: $0.sigma) })
     }
 
-    // MARK: - Iconos de la app
+    // MARK: - Horneados a demanda
 
-    private var appIconCache: [String: CIImage] = [:]
+    private let lock = NSLock()
+    /// Capas horneadas (`CIImage`) y textos de la escala (`ZoomDialText`), por clave.
+    private var bakedImages: [String: Any] = [:]
+    private var pendingBakes: Set<String> = []
+
+    /// La capa de `key`, horneada con `bake` la primera vez que se pide. Con `.inBackground` devuelve `nil` hasta que la
+    /// cola la termina; dos peticiones de la misma capa solo la hornean una vez.
+    private func bakedImage<Value>(_ key: String, mode: BakeMode, bake: @escaping () -> Value) -> Value? {
+        lock.lock()
+        if let cached = bakedImages[key] as? Value {
+            lock.unlock()
+            return cached
+        }
+        switch mode {
+        case .immediately:
+            lock.unlock()
+            let image = bake()
+            lock.withLock { bakedImages[key] = image }
+            return image
+        case .inBackground(let queue):
+            let isNew = pendingBakes.insert(key).inserted
+            lock.unlock()
+            if isNew {
+                queue.async { [self] in
+                    let image = bake()
+                    lock.withLock {
+                        bakedImages[key] = image
+                        pendingBakes.remove(key)
+                    }
+                }
+            }
+            return nil
+        }
+    }
+
+    // MARK: - Iconos de la app
 
     /// Un símbolo de la app con la receta del icono del documento (halo incluido), horneado la primera vez que se pide.
     /// `color` sustituye al blanco del documento en el relleno y el halo, como en los iconos encendidos.
-    func appIcon(_ icon: Icon, symbol: String, color: RGBA?) -> CIImage {
+    func appIcon(_ icon: Icon, symbol: String, color: RGBA?, mode: BakeMode = .immediately) -> CIImage? {
         let colorKey = color.map { "\($0.red),\($0.green),\($0.blue)" } ?? "document"
-        let key = "\(icon.token.shape.rawValue)|\(symbol)|\(colorKey)"
-        if let cached = appIconCache[key] { return cached }
-        let token = color.map { PreparedScene.variant(of: icon.token, color: $0) } ?? icon.token
-        let image = factory.bake(factory.flattenedNormalLayer(token, coverage: rasterizer.coverage(icon.token.shape, appSymbol: symbol)))
-        appIconCache[key] = image
-        return image
+        let key = "icon|\(icon.token.shape.rawValue)|\(symbol)|\(colorKey)"
+        return bakedImage(key, mode: mode) { [self] in
+            let token = color.map { PreparedScene.variant(of: icon.token, color: $0) } ?? icon.token
+            return RenderSignposts.interval("Hornear icono") {
+                factory.bake(factory.flattenedNormalLayer(token, coverage: rasterizer.coverage(icon.token.shape, appSymbol: symbol)))
+            }
+        }
     }
 
     // MARK: - Opciones de la app en la hoja de ajustes
 
-    private var settingsOptionContentCache: [String: CIImage] = [:]
-
     /// El glifo de la app en el sitio del de una opción, al mismo cuerpo. Lleva la receta de los iconos de la barra superior
     /// (color y halo) y, con `highlighted`, el mismo amarillo con el halo recoloreado: todas las opciones y los iconos de
     /// arriba se ven iguales, encendidos o apagados.
-    func settingsOptionGlyph(_ option: SettingsOption, glyph: SettingsOptionGlyph, highlighted: Bool) -> CIImage {
+    func settingsOptionGlyph(_ option: SettingsOption, glyph: SettingsOptionGlyph, highlighted: Bool,
+                             mode: BakeMode = .immediately) -> CIImage? {
         let key = "glyph|\(option.glyphToken.shape.rawValue)|\(glyph)|\(highlighted)"
-        if let cached = settingsOptionContentCache[key] { return cached }
+        return bakedImage(key, mode: mode) { [self] in
+            RenderSignposts.interval("Hornear glifo de opción") {
+                bakeSettingsOptionGlyph(option, glyph: glyph, highlighted: highlighted)
+            }
+        }
+    }
+
+    private func bakeSettingsOptionGlyph(_ option: SettingsOption, glyph: SettingsOptionGlyph, highlighted: Bool) -> CIImage {
         let shape = option.glyphToken.shape
         let coverage: CIImage
         switch glyph {
@@ -203,9 +275,7 @@ final class PreparedScene {
         }
         let recipe = PreparedScene.settingsOptionGlyphRecipe(for: shape)
         let token = highlighted ? PreparedScene.variant(of: recipe, color: CameraMotionTokens.activeIconColor) : recipe
-        let image = factory.bake(factory.flattenedNormalLayer(token, coverage: coverage))
-        settingsOptionContentCache[key] = image
-        return image
+        return factory.bake(factory.flattenedNormalLayer(token, coverage: coverage))
     }
 
     /// La receta del icono de la barra superior elegido en `settingsOptionGlyphRecipeIcon`, sobre la forma del glifo de la opción.
@@ -218,36 +288,44 @@ final class PreparedScene {
     }
 
     /// Un texto de la app en el sitio del «LIVE» de una opción, a su altura de mayúscula y centrado bajo el círculo.
-    func settingsOptionLabel(_ option: SettingsOption, text: String) -> CIImage {
+    func settingsOptionLabel(_ option: SettingsOption, text: String, mode: BakeMode = .immediately) -> CIImage? {
         let key = "label|\(option.labelToken.shape.rawValue)|\(text)"
-        if let cached = settingsOptionContentCache[key] { return cached }
-        let coverage = rasterizer.coverage(option.labelToken.shape, appText: text, maxWidth: CameraMotionTokens.settingsOptionLabelMaxWidth)
-        let image = factory.bake(factory.flattenedNormalLayer(option.labelToken, coverage: coverage))
-        settingsOptionContentCache[key] = image
-        return image
+        return bakedImage(key, mode: mode) { [self] in
+            let coverage = rasterizer.coverage(option.labelToken.shape, appText: text, maxWidth: CameraMotionTokens.settingsOptionLabelMaxWidth)
+            return factory.bake(factory.flattenedNormalLayer(option.labelToken, coverage: coverage))
+        }
     }
 
     // MARK: - Escala del zoom
 
-    private var zoomDialTextCache: [String: (image: CIImage, length: CGFloat)] = [:]
+    struct ZoomDialText {
+        let image: CIImage
+        /// Lo que ocupa a lo largo del radio, en puntos de diseño.
+        let length: CGFloat
+    }
 
     /// Un texto de la escala con la receta de los textos del selector (blanco con su halo) o en amarillo, horneado la
-    /// primera vez. Empieza en el origen de píxeles y baja a lo largo del radio.
-    func zoomDialText(_ string: String, capHeight: CGFloat, highlighted: Bool) -> (image: CIImage, length: CGFloat) {
-        let key = "\(string)|\(capHeight)|\(highlighted)"
-        if let cached = zoomDialTextCache[key] { return cached }
-        let coverage = rasterizer.radialTextCoverage(string, capHeight: capHeight)
-        let token = highlighted ? PreparedScene.variant(of: dialLabelToken, color: CameraMotionTokens.activeIconColor) : dialLabelToken
-        let result = (factory.bake(factory.flattenedNormalLayer(token, coverage: coverage.image)), coverage.length)
-        zoomDialTextCache[key] = result
-        return result
+    /// primera vez. Empieza en el origen de píxeles y baja a lo largo del radio. Al girar la escala la lectura cambia en
+    /// casi cada fotograma: en vivo cada texto nuevo se hornea en la cola, no en el fotograma.
+    func zoomDialText(_ string: String, capHeight: CGFloat, highlighted: Bool, mode: BakeMode = .immediately) -> ZoomDialText? {
+        bakedImage("zoomText|\(string)|\(capHeight)|\(highlighted)", mode: mode) { [self] in
+            let coverage = rasterizer.radialTextCoverage(string, capHeight: capHeight)
+            let token = highlighted ? PreparedScene.variant(of: dialLabelToken, color: CameraMotionTokens.activeIconColor) : dialLabelToken
+            return ZoomDialText(image: factory.bake(factory.flattenedNormalLayer(token, coverage: coverage.image)), length: coverage.length)
+        }
     }
 
     // MARK: - Botón de grabar
 
     /// `RecordButton.png` (de `grabar.pxd`) centrado en el obturador, con el borde de su aro sobre el aro del obturador.
-    /// Sin el recurso (no debería pasar) el modo vídeo conserva el obturador del documento.
-    private(set) lazy var recordButton: CIImage? = {
+    /// Sin el recurso (no debería pasar), o mientras se hornea, el modo vídeo conserva el obturador del documento.
+    func recordButton(mode: BakeMode = .immediately) -> CIImage? {
+        guard let image = bakedImage("recordButton", mode: mode, bake: { [self] in makeRecordButton() ?? CIImage.empty() }),
+              !image.extent.isEmpty else { return nil }
+        return image
+    }
+
+    private func makeRecordButton() -> CIImage? {
         guard let cgImage = UIImage(named: "RecordButton")?.cgImage else { return nil }
         // Valores sRGB codificados tal cual, como las demás capas horneadas
         let image = CIImage(cgImage: cgImage, options: [.colorSpace: NSNull()])
@@ -258,7 +336,7 @@ final class PreparedScene {
         return factory.bake(image.transformed(by: CGAffineTransform(translationX: -image.extent.midX, y: -image.extent.midY)
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: center.x, y: center.y))))
-    }()
+    }
 
     // MARK: - Barras según la proporción
 
@@ -267,7 +345,7 @@ final class PreparedScene {
     /// Máscaras del cristal esmerilado para una toma distinta de la del documento: dentro de la toma se ve la imagen;
     /// fuera, la barra (negro opaco y copia desenfocada al alfa del recorte de la barra inferior).
     func barKeeps(for designFrame: CGRect) -> (opaque: CIImage, clip: CIImage) {
-        if let cache = frameKeepCache, cache.frame == designFrame { return (cache.opaque, cache.clip) }
+        if let cache = lock.withLock({ frameKeepCache }), cache.frame == designFrame { return (cache.opaque, cache.clip) }
         let extent = space.pixelExtent
         // A píxel entero: el borde de la toma es una arista recta y no necesita antialias
         let frame = space.pixelRect(fromDesign: designFrame).integral.intersection(extent)
@@ -276,7 +354,7 @@ final class PreparedScene {
         let opaque = inside.composited(over: CIImage(color: .black).cropped(to: extent))
         let barKeep = 1 - clipAlpha
         let clip = inside.composited(over: CIImage(color: CIColor(red: barKeep, green: barKeep, blue: barKeep)).cropped(to: extent))
-        frameKeepCache = (designFrame, opaque, clip)
+        lock.withLock { frameKeepCache = (designFrame, opaque, clip) }
         return (opaque, clip)
     }
 

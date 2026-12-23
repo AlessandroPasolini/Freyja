@@ -4,7 +4,9 @@ import UIKit
 
 /// Dibuja glifos del sistema (SF Symbols o texto con la fuente del sistema) ajustados a la caja del trazado del documento.
 /// El contexto debe estar en puntos de diseño con y hacia abajo, como el de `ShapeRasterizer`.
-enum NativeGlyphDrawing {
+/// Se usa desde el hilo de render y desde la cola de horneado: el dibujo de UIKit y CoreText en un contexto propio es
+/// seguro fuera del hilo principal.
+nonisolated enum NativeGlyphDrawing {
     static func draw(_ glyph: NativeGlyph, in bounds: CGRect, context: CGContext) {
         switch glyph {
         case .symbol(let name, let weight, let quarterTurns):
@@ -22,7 +24,9 @@ enum NativeGlyphDrawing {
         let inkRect: CGRect
     }
 
-    private static var artworkCache: [String: SymbolArtwork] = [:]
+    // unsafe: solo se toca con `artworkLock`
+    private nonisolated(unsafe) static var artworkCache: [String: SymbolArtwork] = [:]
+    private static let artworkLock = NSLock()
 
     private static func drawSymbol(named name: String, weight: GlyphWeight, quarterTurnsClockwise: Int, in bounds: CGRect, context: CGContext) {
         guard let artwork = symbolArtwork(named: name, weight: weight) else {
@@ -72,14 +76,14 @@ enum NativeGlyphDrawing {
 
     private static func symbolArtwork(named name: String, weight: GlyphWeight) -> SymbolArtwork? {
         let key = "\(name)|\(weight.rawValue)"
-        if let cached = artworkCache[key] { return cached }
+        if let cached = artworkLock.withLock({ artworkCache[key] }) { return cached }
         // Escala mediana explícita: es la de todos los iconos, también la de los del documento
         let configuration = UIImage.SymbolConfiguration(pointSize: 100, weight: symbolWeight(weight), scale: .medium)
             .applying(UIImage.SymbolConfiguration.preferringMonochrome())
         guard let symbol = UIImage(systemName: name, withConfiguration: configuration) else { return nil }
         let image = symbol.withTintColor(.white, renderingMode: .alwaysOriginal)
         let artwork = SymbolArtwork(image: image, inkRect: inkRect(of: image))
-        artworkCache[key] = artwork
+        artworkLock.withLock { artworkCache[key] = artwork }
         return artwork
     }
 
@@ -99,32 +103,10 @@ enum NativeGlyphDrawing {
         UIGraphicsPushContext(context)
         image.draw(in: CGRect(origin: .zero, size: image.size))
         UIGraphicsPopContext()
-        let alpha = data.assumingMemoryBound(to: UInt8.self)
-        // Máximo alfa por columna y por fila: el borde de la tinta es donde ese perfil cruza 0,5
-        var columnPeak = [CGFloat](repeating: 0, count: width), rowPeak = [CGFloat](repeating: 0, count: height)
         // La fila 0 de la memoria es la de arriba: coincide con y hacia abajo del símbolo
-        for row in 0..<height {
-            for column in 0..<width {
-                let value = CGFloat(alpha[row * width + column]) / 255
-                if value > columnPeak[column] { columnPeak[column] = value }
-                if value > rowPeak[row] { rowPeak[row] = value }
-            }
-        }
-        guard let (minX, maxX) = edges(of: columnPeak), let (minY, maxY) = edges(of: rowPeak) else {
-            return CGRect(origin: .zero, size: image.size)
-        }
-        return CGRect(x: minX / scaleX, y: minY / scaleY, width: (maxX - minX) / scaleX, height: (maxY - minY) / scaleY)
-    }
-
-    /// Posiciones (en píxeles, borde izquierdo de la columna 0 = 0) donde el perfil cruza 0,5 por primera y última vez.
-    private static func edges(of profile: [CGFloat]) -> (CGFloat, CGFloat)? {
-        guard let first = profile.firstIndex(where: { $0 >= 0.5 }), let last = profile.lastIndex(where: { $0 >= 0.5 }) else { return nil }
-        // Con cobertura lineal, un píxel de alfa a cubierto desde su borde exterior deja el borde a (1 − a) de ese lado
-        let outerFirst = first > 0 ? profile[first - 1] : 0
-        let outerLast = last < profile.count - 1 ? profile[last + 1] : 0
-        let start = CGFloat(first) - outerFirst
-        let end = CGFloat(last + 1) + outerLast
-        return (start, end)
+        let alpha = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height)
+        guard let ink = InkEdges(alpha: alpha, width: width, height: height) else { return CGRect(origin: .zero, size: image.size) }
+        return CGRect(x: ink.minX / scaleX, y: ink.minY / scaleY, width: (ink.maxX - ink.minX) / scaleX, height: (ink.maxY - ink.minY) / scaleY)
     }
 
     private static func symbolWeight(_ weight: GlyphWeight) -> UIImage.SymbolWeight {
@@ -219,5 +201,62 @@ enum NativeGlyphDrawing {
         case .expanded: .expanded
         }
         return UIFont.systemFont(ofSize: size, weight: fontWeight, width: fontWidth)
+    }
+}
+
+/// Bordes de la tinta de un mapa de alfa (fila 0 arriba), en píxeles: donde el máximo por columna y por fila cruza 0,5
+/// por primera y última vez, afinado con el máximo de la columna o fila exterior. Se buscan las primeras filas y columnas
+/// con tinta desde cada lado y se para en cuanto aparecen: el resultado es el mismo que con los perfiles completos.
+nonisolated struct InkEdges: Equatable {
+    let minX: CGFloat
+    let maxX: CGFloat
+    let minY: CGFloat
+    let maxY: CGFloat
+
+    init(minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
+        self.minX = minX
+        self.maxX = maxX
+        self.minY = minY
+        self.maxY = maxY
+    }
+
+    /// Alfa ≥ 0,5 en 8 bits: `valor / 255 >= 0,5`.
+    private static let inkThreshold: UInt8 = 128
+
+    init?(alpha: UnsafeBufferPointer<UInt8>, width: Int, height: Int) {
+        guard width > 0, height > 0, alpha.count >= width * height else { return nil }
+        let threshold = Self.inkThreshold
+        func rowHasInk(_ row: Int) -> Bool {
+            let start = row * width
+            for index in start..<(start + width) where alpha[index] >= threshold { return true }
+            return false
+        }
+        func rowPeak(_ row: Int) -> UInt8 {
+            let start = row * width
+            var peak: UInt8 = 0
+            for index in start..<(start + width) where alpha[index] > peak { peak = alpha[index] }
+            return peak
+        }
+        guard let firstRow = (0..<height).first(where: rowHasInk), let lastRow = (0..<height).reversed().first(where: rowHasInk) else {
+            return nil
+        }
+        // Fuera de [firstRow, lastRow] no hay alfa ≥ 0,5: las columnas con tinta se buscan solo en esas filas
+        func columnHasInk(_ column: Int) -> Bool {
+            for row in firstRow...lastRow where alpha[row * width + column] >= threshold { return true }
+            return false
+        }
+        func columnPeak(_ column: Int) -> UInt8 {
+            var peak: UInt8 = 0
+            for row in 0..<height where alpha[row * width + column] > peak { peak = alpha[row * width + column] }
+            return peak
+        }
+        guard let firstColumn = (0..<width).first(where: columnHasInk),
+              let lastColumn = (0..<width).reversed().first(where: columnHasInk) else { return nil }
+        // Con cobertura lineal, un píxel de alfa a cubierto desde su borde exterior deja el borde a (1 − a) de ese lado
+        func outer(_ peak: UInt8) -> CGFloat { CGFloat(peak) / 255 }
+        minX = CGFloat(firstColumn) - (firstColumn > 0 ? outer(columnPeak(firstColumn - 1)) : 0)
+        maxX = CGFloat(lastColumn + 1) + (lastColumn < width - 1 ? outer(columnPeak(lastColumn + 1)) : 0)
+        minY = CGFloat(firstRow) - (firstRow > 0 ? outer(rowPeak(firstRow - 1)) : 0)
+        maxY = CGFloat(lastRow + 1) + (lastRow < height - 1 ? outer(rowPeak(lastRow + 1)) : 0)
     }
 }
