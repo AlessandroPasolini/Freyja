@@ -430,7 +430,7 @@ nonisolated final class CameraCompositeRenderer {
         let tickAnchor = space.pixelPoint(fromDesign: CGPoint(x: tickBounds.midX, y: tickBounds.minY))
         let fadeEnd = ZoomDialMetrics.fadeEndDegrees(visibleUpTo: CameraShapes[.frostedBarBottom].bounds.minY)
         let fadeStart = fadeEnd - CameraMotionTokens.zoomDialFadeDegrees
-        var output = base
+        var layers: [CIImage] = []
 
         func visibility(atDegrees angle: Double) -> Double {
             1 - Smoothstep.unit((abs(angle) - fadeStart) / (fadeEnd - fadeStart))
@@ -438,8 +438,7 @@ nonisolated final class CameraCompositeRenderer {
         func draw(_ image: CIImage, transform: CGAffineTransform, opacity: Double) {
             let placed = image.transformed(by: transform.concatenating(dial.transform))
             let faded = CompositeKernels.scaleOpacity(placed, by: CGFloat(opacity) * dial.opacity)
-            let clipped = CompositeKernels.maskByCoverage(faded, coverage: wheelCoverage).cropped(to: scene.dialVisibleRect)
-            output = CompositeKernels.sourceOver(base: output, layer: clipped)
+            layers.append(CompositeKernels.maskByCoverage(faded, coverage: wheelCoverage).cropped(to: scene.dialVisibleRect))
         }
         /// Una marca que cuelga del radio de las marcas, acortada a `length` con el extremo exterior fijo.
         func drawTick(_ image: CIImage, atDegrees angle: Double, length: CGFloat, opacity: Double) {
@@ -505,7 +504,11 @@ nonisolated final class CameraCompositeRenderer {
             hasPrewarmedZoomDial = true
             prewarmZoomDialTexts(layout: layout, scene: scene, mode: .inBackground(bakeQueue))
         }
-        return output
+        // Todas en una sola caja: con una por marca, la composición final seguiría leyendo cada marca en la pantalla entera
+        let box = layers.reduce(CGRect.null) { $0.union($1.extent) }
+        return composeInBox(box, over: base, canvas: space.pixelExtent) { base in
+            layers.reduce(base) { CompositeKernels.sourceOver(base: $0, layer: $1) }
+        }
     }
 
     private struct PressTransform {

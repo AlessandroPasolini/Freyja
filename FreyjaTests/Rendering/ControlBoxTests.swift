@@ -3,7 +3,7 @@ import Metal
 import Testing
 @testable import Freyja
 
-/// Calcular los controles de cristal, sus iconos y el obturador dentro de su caja (`blendsControlsInBoxes`) da el mismo
+/// Calcular los controles de cristal, sus iconos, el obturador y la rueda del zoom dentro de su caja (`blendsControlsInBoxes`) da el mismo
 /// fotograma que fusionarlos en la pantalla entera, también a la escala de un iPhone, donde las cajas no caen en píxeles
 /// enteros, y con los controles pulsados, encendidos o girados.
 @MainActor
@@ -23,7 +23,13 @@ struct ControlBoxTests {
         clock.now += 1
         var rotated = model.sceneState(at: clock.now)
         rotated.iconRotationDegrees = -37
-        return [("documento", .designReference), ("reposo", resting), ("pulsados", pressed), ("encendidos y girados", rotated)]
+        var zoomWheel = CameraSceneState.designReference
+        zoomWheel.zoomDial = ZoomDialState(zoom: 1.7, layout: .fallback)
+        var enteringWheel = zoomWheel
+        enteringWheel.dialPresentation = 0.63
+        enteringWheel.dialOpacity = 0.8
+        return [("documento", .designReference), ("reposo", resting), ("pulsados", pressed), ("encendidos y girados", rotated),
+                ("rueda del zoom", zoomWheel), ("rueda entrando", enteringWheel)]
     }
 
     @Test(arguments: [2.0, 1179.0 / 720]) func boxesGiveTheSameFrame(pixelsPerPoint: Double) throws {
