@@ -45,18 +45,18 @@ Fuera del target:
 ## Recorrido 1: un fotograma
 
 1. **Fondo.** [`CameraFeedSource`](Freyja/Capture/CameraFeedSource.swift) recibe el fotograma de AVFoundation en su cola y lo guarda. En retrato rota en origen. Coloca la imagen en píxeles del lienzo, cubriéndolo y sin recortar lo que sobresale: el cristal esmerilado desenfoca la imagen entera, como Pixelmator. Sin cámara (simulador, sin permiso o `-FreyjaBackground none`) no hay fuente y el render compone sobre negro. La foto del documento solo existe en las pruebas ([`DocumentContent`](FreyjaTests/Support/DocumentContent.swift)), que la colocan como Pixelmator.
-2. **Bucle.** [`MetalCompositeView`](Freyja/Rendering/MetalCompositeView.swift) dibuja a 60 fps en dos hilos. En el principal, un `CADisplayLink` pide a la pantalla el `CameraSceneState` de cada refresco y lo deja, inmutable, tras un cerrojo. En el hilo de render, un `CAMetalDisplayLink` entrega el drawable; con él se calcula la escala (`DesignSpace`: píxeles por punto de diseño), se compone el último estado publicado y se presenta. Lo que hay que hornear (la escena, los símbolos y textos de la app) se encarga a una cola aparte: mientras tanto el fotograma sale sin ese elemento, o con el que había antes en su sitio. Las pruebas hornean en el momento (`bakeQueue = nil`).
+2. **Bucle.** [`MetalCompositeView`](Freyja/Rendering/MetalCompositeView.swift) dibuja a 60 fps en dos hilos. En el principal, un `CADisplayLink` pide a la pantalla el `CameraSceneState` de cada refresco y lo deja, inmutable, tras un cerrojo. En el hilo de render, un `CAMetalDisplayLink` entrega el drawable; con él se calcula la escala (`DesignSpace`: píxeles por punto de diseño), se compone el último estado publicado y se presenta. Si nada ha cambiado desde el último fotograma, se salta («Rendimiento del render»). Lo que hay que hornear (la escena, los símbolos y textos de la app) se encarga a una cola aparte: mientras tanto el fotograma sale sin ese elemento, o con el que había antes en su sitio. Las pruebas hornean en el momento (`bakeQueue = nil`).
 3. **Composición.** [`CameraCompositeRenderer.compose`](Freyja/Rendering/CameraCompositeRenderer.swift) aplica las capas del documento de abajo arriba:
    1. Cristal esmerilado: negro opaco, negro al 60/60/89,7 % y copia desenfocada recortada por ese alfa.
    2. Luz de la cúpula: desenfoque, exposición y foco.
    3. Velos degradados.
    4. Obturador: pila normal, efectos recortados al aro y velo de luminosidad.
    5. Cristal en *overlay* + *screen* de píldora, botones y galería. Dentro de la galería va el último elemento de Fotos ([`PhotoLibraryThumbnailSource`](Freyja/Capture/PhotoLibraryThumbnailSource.swift)), recortado al centro y horneado una vez por elemento y tamaño (`PreparedScene.galleryThumbnail(from:)`).
-   6. Iconos con su halo.
+   6. Iconos con su halo. En la app, el que va sobre un solo control se compone en la caja de ese control.
    7. Light leak.
-   8. Marcas y textos del selector.
+   8. Marcas y textos del selector o, en la app, la rueda del zoom (recorrido 3).
    9. Hoja de ajustes, si está visible (recorrido 6).
-4. **Lo fijo y lo que cambia.** Todo lo que no depende del fondo se hornea una vez por tamaño en [`PreparedScene`](Freyja/Rendering/PreparedScene.swift): coberturas de las formas, capas con efectos, iconos y marcas. En cada fotograma solo se recalculan los desenfoques del fondo y las operaciones por píxel, que Core Image fusiona.
+4. **Lo fijo y lo que cambia.** Todo lo que no depende del fondo se hornea una vez por tamaño en [`PreparedScene`](Freyja/Rendering/PreparedScene.swift): coberturas de las formas, capas con efectos, iconos y marcas. En cada fotograma solo se recalculan los desenfoques del fondo y las operaciones por píxel. Core Image las fusiona, y por eso se agrupan en cajas («Rendimiento del render»).
 5. **Fórmulas.** Están en [`CompositeKernels.metal`](Freyja/Rendering/CompositeKernels.metal). Su espejo en Python es [`reference.py`](Tools/design-import/calibration/reference.py).
 
 Pruebas: [`MainScreenFidelityTests`](FreyjaTests/Rendering/MainScreenFidelityTests.swift) renderiza el estado del documento sobre la foto y lo compara con el render de Pixelmator, región por región.
@@ -78,11 +78,16 @@ Pruebas: `ControlPressTests`, `TopIconTests.topIconsTurnYellowAwayFromTheirDefau
 ## Recorrido 3: selector Foto/Vídeo y zoom
 
 1. **Selector.** La píldora de cristal ya no es un botón: el render la sigue dibujando y encima va un `Picker` segmentado (Foto/Vídeo), con el mismo margen en los cuatro lados: la vista mide su propia altura y se estrecha en dos veces el hueco vertical que queda en la píldora. Mientras se graba está desactivado.
-2. **Zoom.** El zoom se cuenta en factores del gran angular (1× = 24 mm). Se pellizca en cualquier parte de la imagen (`MagnifyGesture`) o se arrastra a los lados sobre la cúpula. El pellizco multiplica el zoom de partida por la escala del gesto. El arrastre convierte los puntos en grados con el radio de la pista (`LensDialGeometry.dragRadius`) y gira la escala. El modelo limita el zoom a la [`LensLayout`](Freyja/DesignSystem/ZoomDialGeometry.swift) del teléfono, suena `lensStopHaptic` al pasar por una lente y, al soltar a menos de `zoomDialSnapDegrees`, se asienta en ella.
+2. **Zoom.** El zoom se cuenta en factores del gran angular (1× = 24 mm). Se pellizca en cualquier parte de la imagen (`MagnifyGesture`) o se arrastra a los lados sobre la rueda. El pellizco multiplica el zoom de partida por la escala del gesto. El arrastre convierte los puntos en grados con el radio de las marcas (`ZoomDialMetrics.dragRadius`) y gira la escala. El modelo limita el zoom a la [`LensLayout`](Freyja/DesignSystem/ZoomDialGeometry.swift) del teléfono, suena `lensStopHaptic` al pasar por una lente y, al soltar a menos de `zoomDialSnapDegrees`, se asienta en ella.
 3. **Lentes.** La cámara usa el dispositivo virtual con más lentes (triple > doble gran angular > doble > gran angular), que cambia de lente solo al hacer zoom. Si tiene ultra gran angular, su 1 es el ultra gran angular: el primer cambio de lente marca el 1× y la cámara traduce el zoom de la escala al del dispositivo. Al configurarse informa de sus lentes al modelo (`setLensLayout`): ultra gran angular 0,5× (13 mm), gran angular 1× (24 mm), recorte del sensor 2× (48 mm) y teleobjetivo, si hay (3× = 77 mm, 4× = 100 mm, 5× = 120 mm). Sin cámara se usa `LensLayout.fallback`.
-4. **Escala del zoom.** La cúpula del selector del documento lleva ahora la escala del zoom (`CameraSceneState.zoomDial`): solo cambia la disposición, el estilo es el del documento. Un puntero amarillo queda fijo encima del centro y la escala gira debajo, `zoomDialDegreesPerDoubling` grados por cada duplicación, con los zooms menores a la izquierda. Hay marcas largas en cada lente (la marca del documento) y cortas a pasos regulares (más cortas y tenues). El factor y la focal de cada lente van a lo largo del radio con la receta de los textos del selector, y la lectura actual («2× 48 mm») va en amarillo bajo el puntero. Los textos de las lentes se apartan del centro. La escala sube desde la barra al empezar el gesto y baja `dialIdleDelay` después de soltar; con «Reducir movimiento» aparece y desaparece por fundido. Para VoiceOver es un control ajustable (`camera.zoomDial`) que salta de lente en lente. Con `zoomDial == nil` (el estado del documento) se dibujan las marcas del .pxd, así que las pruebas de fidelidad no cambian. La geometría de la pista ([`LensDialGeometry`](Freyja/DesignSystem/LensDialGeometry.swift)) es la misma para las dos.
+4. **Rueda del zoom.** Con `CameraSceneState.zoomDial`, la rueda del diseño v2 (`MainZoom`) sustituye a la cúpula y a las marcas del documento. Es un círculo del mismo cristal, oscurecido con su negro translúcido, del que cuelgan las marcas; su geometría está en `ZoomDialMetrics` ([`ZoomDialGeometry`](Freyja/DesignSystem/ZoomDialGeometry.swift)).
+   - **Giro.** Una marca amarilla queda fija arriba en el centro y la escala gira debajo, `zoomDialDegreesPerDoubling` grados por cada duplicación, con los zooms menores a la izquierda. Hay marcas largas en cada lente y cortas a pasos regulares.
+   - **Textos.** El factor de cada lente y el del zoom máximo van a lo largo del radio y se apartan del centro, donde va la lectura actual en amarillo, con el factor y la focal («2×» y «48MM»). Se hornean fuera del fotograma: mientras llega un texto nuevo se ve el anterior.
+   - **Aparición.** Sube desde la barra al empezar el gesto y baja `dialIdleDelay` después de soltar; con «Reducir movimiento», por fundido.
+   - **VoiceOver.** Es un control ajustable (`camera.zoomDial`) que salta de lente en lente.
+   - **Fidelidad.** Con `zoomDial == nil` (el estado del documento) se dibujan la cúpula y las marcas del .pxd, con la geometría de [`LensDialGeometry`](Freyja/DesignSystem/LensDialGeometry.swift), así que las pruebas de fidelidad no cambian.
 
-Pruebas: `CaptureTests` (pellizco, arrastre, imán, VoiceOver, aparición), `ZoomDialGeometryTests`, `AppStateRenderTests.theZoomDialDrawsAYellowPointerAndReadout`, `LensDialGeometryTests`, `MainScreenFidelityTests` y `CaptureSettingsUITests.testCaptureModePickerHasEqualInsets`.
+Pruebas: `CaptureTests` (pellizco, arrastre, imán, VoiceOver, aparición), `ZoomDialGeometryTests`, `AppStateRenderTests.theZoomDialDrawsAYellowCenterTickAndReadout`, `ZoomDialSizeTests`, `LensDialGeometryTests`, `MainScreenFidelityTests` y `CaptureSettingsUITests.testCaptureModePickerHasEqualInsets`.
 
 ## Recorrido 4: del .pxd a los tokens
 
@@ -138,7 +143,6 @@ El margen cubre lo que distingue a Core Image de NumPy: antialias de CoreGraphic
    | 7. Apertura | `camera.aperture.open` (reserva: `camera.aperture`) | Abre su panel. |
    | 8. Macro | `camera.macro` encendida, `camera.macro.slash` apagada | Interruptor. |
    | 9. Nivel | `circle.dotted.and.line.horizontal` (reserva: `circle.and.line.horizontal`) | Interruptor. |
-
    | 10. Zebra | `sun.max.trianglebadge.exclamationmark` | Interruptor. Solo función por ahora: el patrón sobre la imagen está pendiente. |
 
    **Más de nueve opciones (decisión del autor, 18/12/2026).** La hoja se desplaza en vertical por filas de tres ([`SettingsSheetLayout`](Freyja/DesignSystem/SettingsSheetOptions.swift)). Cada opción a partir de la décima repite la receta de su columna del documento, filas más abajo; el paso entre filas y la ventana visible (las tres filas del documento más medio hueco arriba y abajo) salen de la geometría del .pxd. Las opciones se recortan a esa ventana y, en reposo, la hoja es exactamente la del documento. Al soltar se asienta en una fila entera (`sheetSettle`; con «Reducir movimiento», al instante). Mientras se desplaza, una cápsula fina y blanca en el borde derecho de la hoja indica qué parte se ve (`SettingsSheetLayout.scrollIndicator`, tokens `settingsScrollIndicator…`); aparece y se desvanece con fundidos, tras una pausa en reposo, es decorativa para VoiceOver y no existe con nueve opciones o menos. Las opciones fuera de la ventana no recogen toques, pero VoiceOver las sigue leyendo y la acción de desplazamiento pasa de fila. Encima de la hoja va el segmentado de perfiles Photo · Cinema · Press (diseño v2, Menu): cada perfil guarda y recupera sus parámetros y sus interruptores.
@@ -234,6 +238,35 @@ Pruebas: `ParameterPanelInteractionTests`, `DesignGridTests` y `SettingsSheetUIT
 
 Pruebas: `HistogramPanelTests`.
 
+## Rendimiento del render
+
+Lo que cuesta de verdad es cuántas capas lee cada píxel de la pantalla, no los desenfoques. Core Image fusiona las mezclas seguidas en un solo kernel y, si no se le corta, ese kernel recorre la pantalla entera leyendo todas las capas. Las medidas y la forma de repetirlas están en [`PERFILADO.md`](PERFILADO.md).
+
+| Técnica | Interruptor (`RenderOptimizations`) | Dónde |
+| --- | --- | --- |
+| Saltar el fotograma si no cambia nada: ni la imagen de la cámara (`frameSerial`), ni el estado de escena, ni la foto de la galería, ni queda nada en el horno. | `FreyjaRenderOnlyOnChange` | `CompositeRenderLoop.render(to:)` |
+| Calcular cada grupo de capas solo en su caja, a píxeles enteros, en un intermedio que se pone encima con source-over. | `FreyjaControlBoxes` | `composeInBox` |
+| Hornear juntos los iconos quietos, por filas. | `FreyjaMergeNormalLayers` | `composeIcons` |
+| Dar a los efectos del obturador solo su zona más el alcance del desenfoque. | `FreyjaShutterInputCrop` | paso 4 de `compose` |
+| Reutilizar los intermedios entre fotogramas. | `FreyjaLiveIntermediateCache` | `liveContext` |
+| Intermedios de 8 bits en el vídeo en vivo. Es la única que cambia la imagen más allá de un redondeo (0,751/255). | `FreyjaReducedIntermediates` | `liveContext` |
+
+- **Dos configuraciones.** La app arranca con `RenderOptimizations.appDefault`, con todas las de la tabla encendidas. Las pruebas de fidelidad usan `.none`, el render de referencia que replica `reference.py`. Un cambio tiene que valer en las dos.
+- **Cajas.** Van en caja cada control de cristal con su icono, el obturador, la rueda del zoom entera y la hoja de ajustes; dentro de la hoja, cada opción tiene la suya. Siguen a pantalla completa el cristal esmerilado, los velos y el light leak.
+- **Hilos.** El principal calcula el estado; `Freyja.render` compone y presenta; `Freyja.horneado` hornea y se detiene en segundo plano. Un `CameraCompositeRenderer` se usa desde un solo hilo a la vez; en Debug, una segunda composición simultánea para la app en el acto.
+
+**Referencia en el iPhone 16** (22/12/2026, media de GPU por fotograma, una sola traza de cada estado):
+
+| Estado | GPU | Shaders |
+| --- | --- | --- |
+| Reposo, con imagen nueva de la cámara | 10,8 ms | 5,8 ms |
+| Hoja de ajustes abierta | 10,1 ms | 3,5 ms |
+| Rueda del zoom girando, fotogramas que la recalculan | 11,0 ms | 6,0 ms |
+
+El presupuesto es de 16,7 ms (60 fps). De media se cumple en los tres; aún se pasan fotogramas sueltos, sobre todo al abrir la hoja.
+
+Pruebas: `RenderOptimizationBench`, `RenderOptimizationDefaultsTests`, `ControlBoxTests`, `IconMergeTests`, `BackgroundBakeTests` y `RenderStressTests`.
+
 ## Rejilla de diseño
 
 Los paneles se maquetan sobre una rejilla de 3 × 3 celdas, y cada celda se divide en 7 × 7 módulos: 21 × 21 módulos sobre la superficie del panel ([`DesignGrid`](Freyja/DesignSystem/DesignGrid.swift)). Cada elemento se coloca en módulos (o en medios módulos, para centrar) y nunca en puntos sueltos. La rejilla solo sirve para diseñar: no se dibuja, el usuario no la ve y no tiene nada que ver con la cuadrícula de encuadre de la toma (recorrido 10). La usan todos los paneles de parámetro, con la misma colocación (`ParameterPanelLayout`); un panel nuevo debe seguirla.
@@ -270,8 +303,10 @@ Las pruebas siguen los módulos: cada carpeta de `FreyjaTests/` prueba la carpet
 | Carpeta | Archivos | Etiqueta |
 | --- | --- | --- |
 | [`Features/Camera`](FreyjaTests/Features/Camera) | `ControlPressTests`, `TopIconTests`, `TopBarOptionTests`, `CaptureTests`, `SettingsSheetInteractionTests`, `CaptureSettingsInteractionTests`, `ParameterPanelInteractionTests`, `HistogramPanelTests` | `interaction` |
-| [`Rendering`](FreyjaTests/Rendering) | `MainScreenFidelityTests`, `SettingsSheetFidelityTests`, `GalleryThumbnailTests`, `AppStateRenderTests` | `fidelity` |
-| [`DesignSystem`](FreyjaTests/DesignSystem) | `TokenMathTests`, `ShapeCatalogTests`, `ControlCatalogTests`, `SettingsSheetLayoutTests`, `CaptureSettingsLayoutTests`, `LensDialGeometryTests`, `CaptureFrameGeometryTests`, `DesignGridTests`, `DesignV2TokenTests` | `designTokens` |
+| [`Rendering`](FreyjaTests/Rendering) | `MainScreenFidelityTests`, `SettingsSheetFidelityTests`, `GalleryThumbnailTests`, `AppStateRenderTests`, `ZoomDialSizeTests` | `fidelity` |
+| [`Rendering`](FreyjaTests/Rendering) | `RenderOptimizationBench` | `benchmark` |
+| [`Rendering`](FreyjaTests/Rendering) | `RenderOptimizationDefaultsTests`, `ControlBoxTests`, `IconMergeTests`, `BackgroundBakeTests`, `RenderStressTests`, `HistogramSamplerTests`, `InkEdgesTests` | — |
+| [`DesignSystem`](FreyjaTests/DesignSystem) | `TokenMathTests`, `ShapeCatalogTests`, `ControlCatalogTests`, `SettingsSheetLayoutTests`, `CaptureSettingsLayoutTests`, `LensDialGeometryTests`, `ZoomDialGeometryTests`, `CaptureFrameGeometryTests`, `DesignGridTests`, `DesignV2TokenTests` | `designTokens` |
 | [`Motion`](FreyjaTests/Motion) | `TimingCurveTests`, `AnimatedValueTests` | `motion` |
 | [`FreyjaUITests`](FreyjaUITests) | `CameraControlsUITests`, `CaptureUITests`, `SettingsSheetUITests`, `CaptureSettingsUITests` | — |
 
@@ -308,6 +343,48 @@ Las etiquetas permiten ejecutar un subconjunto desde el navegador de pruebas de 
   - Panel de la hoja de ajustes: en Pixelmator es un vidrio con desenfoque, monocromo y ajustes de luz. Se sustituye por `gris = desplazamiento(x, y) + ganancia(x, y)·luminancia(fondo)`, con dos rejillas bilineales de 3 × 4 ajustadas por mínimos cuadrados ([`settings_sheet_panel.json`](Tools/design-import/freyja_design/data/settings_sheet_panel.json); error 1,31/255).
   - Light leak «LightLeakRigel»: preset propietario con textura interna. Se sustituye por un tinte radial por canal más un punto caliente angular ([`light_leak_rigel.json`](Tools/design-import/freyja_design/data/light_leak_rigel.json)).
 
+## Pautas para las siguientes intervenciones
+
+Para quien toque el proyecto después, persona o agente. Las reglas generales están en [`AGENTS.md`](AGENTS.md); aquí va lo aprendido y lo que condiciona las fases que vienen.
+
+### Antes de empezar
+
+1. **Una fase, un recorrido.** Localiza la tarea en el plan de [`FREYJA_SPEC.md`](FREYJA_SPEC.md) §16 y en [`GUIA_TAREAS.md`](GUIA_TAREAS.md) §C, y comprueba que su diseño (§B) existe. Si falta, se marca como pendiente de diseño; no se inventa interfaz.
+2. **Orden.** Lo siguiente es F0 (`CameraKit/Capabilities`), porque F1, F2 y F3 dependen de él.
+3. **Punto de partida.** Pasa las pruebas antes de cambiar nada, para saber qué fallaba ya.
+
+### Si tocas el render
+
+1. **Una capa nueva va dentro de una caja.** Usa `composeInBox` con la unión de las cajas de sus capas, margen del halo o de la sombra incluido. No añadas mezclas sueltas sobre la pantalla entera.
+2. **Varias capas en la misma zona van en una sola caja.** Con una caja por capa, la composición final volvería a leerlas todas en cada píxel; por eso la rueda usa una para todas sus marcas.
+3. **La base de una caja es opaca** y su kernel usa coordenadas absolutas. Si no se cumple, el recorte cambia el resultado.
+4. **Lo que no depende del fondo se hornea** en `PreparedScene`, y en vivo siempre en la cola. Si falta algo, `lastFrameIsComplete` tiene que quedar en falso; si no, el fotograma incompleto se queda en pantalla.
+5. **Todo lo que cambie la imagen entra en `CameraSceneState`** o en `PresentedFrame`. Si no, `FreyjaRenderOnlyOnChange` se salta el fotograma y el cambio no se ve.
+6. **Una optimización nueva lleva su interruptor**, apagado hasta que pase `RenderOptimizationBench`. Añade a `ControlBoxTests`, o a una prueba propia, los estados que el documento no tiene.
+7. **Vigila la barra superior:** está en 3,896 de un límite de 4. Casi no queda margen, y el límite no se afloja sin medición.
+8. **La GPU se mide en el iPhone** con una build Release (⌘I); el tiempo del simulador no sirve. Compara trazas con el mismo recorrido y desconfía de una diferencia pequeña con una sola traza.
+
+### Si tocas la captura
+
+1. **No toques la exposición automática: el autor la va a cambiar (22/12/2026).** Hoy Freyja no la controla: es la del sistema, y en uso se ve un ajuste dinámico algo exagerado. No la corrijas con parches. El sitio natural del cambio es el control de exposición de F1 ([`FREYJA_SPEC.md`](FREYJA_SPEC.md) §6).
+2. **La cámara puede dar menos de 30 fps.** En una traza en reposo llegó a 18–20, probablemente por poca luz. La app compone al llegar cada imagen, así que menos fps en reposo no significa que el render vaya lento.
+3. **El vídeo no se amplía sobre la vista previa.** Grabar desde ella es provisional; formatos, 10 bits y Log van en la ruta de cine de F3.
+4. **Monitorización y captura no se mezclan.** Zebra, *false color*, *peaking* y LUT son solo de la vista, y sus capas siguen las pautas del render.
+5. **`Features/Camera` no importa AVFoundation:** habla con la cámara por el protocolo `MediaCapturing`, que las pruebas sustituyen por una captura simulada.
+
+### Pruebas y entorno
+
+1. **Un simulador cada vez.** Con dos a la vez, un Mac de 8 GB se queda sin memoria y las pruebas de interfaz fallan sin motivo. Primero las unitarias y después las de interfaz.
+2. **El esquema está versionado y sus argumentos afectan a todos.** Los de *Run* se pasan también a las pruebas y a *Profile*. Con `-FreyjaRenderOnlyOnChange NO` o `-FreyjaShutterInputCrop NO` marcados falla `RenderOptimizationDefaultsTests`, y una traza mide la app sin esas optimizaciones. Déjalos desmarcados al terminar una comparación.
+3. **Los kernels se enlazan distinto en el simulador.** `MTLLINKER_FLAGS` va vacío solo para `iphonesimulator`: desde iOS 27.3, con `-framework CoreImage` la app se cierra al arrancar allí. No unifiques los dos ajustes.
+4. **Concurrencia.** Si cambias hilos, colas o cachés del render, ejecuta `RenderStressTests` con Thread Sanitizer.
+
+### Al terminar
+
+1. Un commit por cambio, cuando el autor lo pida, con las cifras en el mensaje si toca el render.
+2. Actualiza el recorrido afectado, la tabla de «Estado de la captura» si se cierra una diferencia y `PERFILADO.md` si hay una medida nueva.
+3. Di qué no se ha podido comprobar, sobre todo lo que solo se ve en un iPhone.
+
 ## Vocabulario
 
 | Término | Significado |
@@ -326,6 +403,8 @@ Las etiquetas permiten ejecutar un subconjunto desde el navegador de pruebas de 
 | Tilt-shift | Desenfoque que crece con la distancia a un punto (radial) o a una recta (lineal). |
 | Efecto recortado | Capa de efectos de Pixelmator limitada por la forma de debajo (*clipping mask*). |
 | Densidad de máscara | Opacidad que la máscara deja fuera de su forma: 1 − densidad. |
+| Caja | Rectángulo, a píxeles enteros, en el que se calculan las mezclas de un elemento en lugar de en toda la pantalla. |
+| Intermedio | Textura en la que Core Image guarda un paso del render; corta la fusión de kernels. |
 | Horneado | Render único a un bitmap RGBAh para no repetirlo en cada fotograma. |
 | Light leak | Tinte cálido del aro del obturador. |
 

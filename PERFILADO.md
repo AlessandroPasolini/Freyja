@@ -4,7 +4,8 @@ Cómo grabar trazas de Instruments que sirvan para comparar versiones del render
 
 ## Build
 
-- **Product ▸ Profile (⌘I)** compila en Release. El proyecto no versiona el esquema: el que genera Xcode ya usa Release en la acción Profile. Si tienes un esquema propio, comprueba en *Edit Scheme ▸ Profile ▸ Build Configuration* que diga **Release**.
+- **Product ▸ Profile (⌘I)** compila en Release. El esquema está versionado y usa Release en la acción Profile.
+- *Profile* usa los argumentos de *Run* (*Use the Run action's arguments*). Antes de grabar, comprueba en *Edit Scheme ▸ Run ▸ Arguments* que no quede ningún `-Freyja… NO` marcado: la traza mediría la app sin esa optimización.
 - Graba siempre en el iPhone, no en el simulador.
 
 ## Plantillas
@@ -148,7 +149,7 @@ El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones q
 
 ### La siguiente traza de comprobación
 
-1. Abre `Freyja-perf/Freyja.xcodeproj`, no el proyecto de `Freyja`, con el iPhone 16 como destino.
+1. Abre `Freyja.xcodeproj` en `main`, con el iPhone 16 como destino.
 2. *Product ▸ Profile* (⌘I). Compila en Release; confirma en *Edit Scheme ▸ Profile* que *Build Configuration* es *Release*.
 3. Plantilla *Metal System Trace*, con *Shader Timeline* y *GPU Counters* en *Recording Options*. Graba en modo *Immediate*, no *Windowed*: el modo con ventana solo guarda los últimos segundos.
 4. Recorrido de unos 30 s:
@@ -158,5 +159,5 @@ El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones q
    - girar el teléfono;
    - girar la rueda del zoom;
    - hacer una foto.
-5. Una traza con todo por omisión, sin argumentos en *Edit Scheme ▸ Profile ▸ Arguments*. Se compara con `Default-Wheel` (22/12/2026). Deja la hoja abierta y quieta 3 s, y gira la rueda del zoom sin parar otros 3 s.
+5. Una traza con todo por omisión, sin argumentos `-Freyja…` marcados en *Edit Scheme ▸ Run ▸ Arguments*. Se compara con `Default-Wheel` (22/12/2026). Deja la hoja abierta y quieta 3 s, y gira la rueda del zoom sin parar otros 3 s.
 6. Para comprobar que es la build buena: en la traza tiene que aparecer el hilo `Freyja.render`, los *Points of Interest* «Componer» y «Render CI», y ningún `Freyja.debug.dylib`.

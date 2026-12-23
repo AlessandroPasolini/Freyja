@@ -1,6 +1,6 @@
 # Instrucciones para agentes
 
-Freyja es una app de iOS, solo para iPhone y en vertical (iOS 27.2+, SwiftUI + Core Image + Metal), que reproduce sobre la cámara la interfaz de `Design/Cámara copia.pxd`. Antes de cambiar nada, lee [README.md](README.md) y [ARQUITECTURA.md](ARQUITECTURA.md); el segundo tiene el mapa de módulos, los recorridos con sus pruebas y el vocabulario. Para cualquier función nueva de captura, formatos o monitorización, lee también [FREYJA_SPEC.md](FREYJA_SPEC.md): fija el diseño, las capacidades reales, la arquitectura prevista y el plan por fases.
+Freyja es una app de iOS, solo para iPhone y en vertical (iOS 27.2+, SwiftUI + Core Image + Metal), que reproduce sobre la cámara la interfaz de `Design/Cámara copia.pxd`. Antes de cambiar nada, lee [README.md](README.md) y [ARQUITECTURA.md](ARQUITECTURA.md); el segundo tiene el mapa de módulos, los recorridos con sus pruebas, el vocabulario y las [pautas para las siguientes intervenciones](ARQUITECTURA.md#pautas-para-las-siguientes-intervenciones). Para cualquier función nueva de captura, formatos o monitorización, lee también [FREYJA_SPEC.md](FREYJA_SPEC.md): fija el diseño, las capacidades reales, la arquitectura prevista y el plan por fases.
 
 ## Antes de dar algo por terminado
 
@@ -24,6 +24,8 @@ bash Tools/verify.sh test        # pruebas unitarias, de fidelidad y de interfaz
   Después ejecuta `generate.py`.
 - **Tokens de interacción.** Las curvas, duraciones, escalas al pulsar y límites del selector están en `Freyja/DesignSystem/CameraMotionTokens.swift`. No pongas números mágicos en `Rendering` ni en `Features`.
 - **Pareja Swift–Python.** `CameraCompositeRenderer` y los kernels de `CompositeKernels.metal` tienen un espejo exacto en `Tools/design-import/calibration/reference.py`: mismo orden, mismas fórmulas, mismos tokens. Si cambias uno, cambia el otro, regenera (los valores de referencia de las pruebas salen de Python) y mide.
+- **Rendimiento.** Una capa nueva del render se compone dentro de una caja (`composeInBox`), nunca con mezclas sueltas sobre la pantalla entera. Una optimización nueva lleva su interruptor en `RenderOptimizations`, apagado hasta que pase el banco. La GPU se mide en un iPhone, no en el simulador.
+- **Exposición automática.** No la toques: el autor va a cambiar ese algoritmo.
 - **Fidelidad.** No aflojes los límites de las pruebas de fidelidad (`FreyjaTests/Rendering`) sin una medición nueva y un motivo escrito en el propio test.
 - **Módulos.** Un módulo solo importa los frameworks y nombra los módulos que permite `Tools/module-access.json`. Si necesitas otro, añádelo con su motivo en `reasons`.
 - **Concurrencia.** El target aísla en `MainActor` por defecto.
