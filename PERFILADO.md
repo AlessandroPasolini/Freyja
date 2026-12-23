@@ -72,6 +72,20 @@ No miden la fase 1, pero las de *Metal System Trace* traen el *Shader Timeline* 
 
 Lo que más cuesta no son los desenfoques, sino las mezclas que Core Image fusiona en un kernel sobre la pantalla entera: cada píxel lee todas las capas. Las capas horneadas ya iban recortadas a su caja (texturas de 64 a 400 px), así que recortarlas no ganaría nada. Los 24 MiB por superficie son los intermedios de Core Image a pantalla completa en RGBAh (1216×2560×8 B), que los intermedios de 8 bits reducen a la mitad.
 
+### Lo que dijo la traza con las cajas (iPhone 16, 22/12/2026)
+
+`FreyjaControlBoxes` con los controles, sus iconos y el obturador, aún sin la rueda ni la hoja. Cámara quieta a 30 fps, tramo de 3 s, media por fotograma:
+
+| | Sin cajas (`Metal-Default`) | Con cajas (`Default`) |
+|---|---|---|
+| GPU, fotograma completo | 18,9 ms | 10,0 ms |
+| Solo los shaders | 14,4 ms | 4,5 ms |
+| Shaders de controles, iconos y obturador | 10,6 ms | ~1,7 ms |
+
+- Es una traza de cada. Con cajas, la GPU pasó cerca del 10 % del tiempo a una frecuencia algo mayor.
+- Con las cajas encendidas, apagar la fusión de iconos y la caché sube los shaders de 4,5 a 5,7 ms.
+- Lo más caro pasó a ser el tramo final del recorrido, atribuido a la rueda del zoom (~17 ms por fotograma), y la hoja de ajustes (~15 ms), que mezclaban sus capas en la pantalla entera. Por eso van ahora también en cajas; su ganancia en el iPhone está sin medir.
+
 ### Interruptores
 
 | Interruptor (clave de `UserDefaults`) | Qué hace | En la app | ¿Exacto? |
@@ -81,7 +95,7 @@ Lo que más cuesta no son los desenfoques, sino las mezclas que Core Image fusio
 | `FreyjaMergeNormalLayers` | Los iconos quietos (capas normales, source-over, que es asociativo) se hornean juntos por filas en la cola de horneado, por estado y orientación, y se componen con una lectura por fila. Los que se animan, al pulsar, encenderse o girar, o los que esperan su símbolo, se dibujan aparte. Overlay, trama y luminosidad no se fusionan porque no son asociativos. | Encendido | Redondeo: 0,019 |
 | `FreyjaLiveIntermediateCache` | Caché de intermedios en el contexto del vídeo en vivo. La fase 1 la había quitado, pero la traza muestra que abarata 4 veces los fotogramas sin imagen nueva, que durante una animación de la interfaz son la mitad. | Encendido | Sí: 0,000 |
 | `FreyjaReducedIntermediates` | Intermedios RGBA8 en lugar de RGBAh en el contexto del vídeo en vivo. | Encendido (aceptado) | No: 0,751 |
-| `FreyjaControlBoxes` | Las mezclas de cada control de cristal, con su miniatura y su icono, y las del obturador (pila, efectos desenfocados y velo) se calculan solo en su caja: la unión de sus capas, que ya traen el margen del halo, a píxeles enteros. Cada caja es un intermedio que se pone encima con source-over. Los iconos que no van sobre un solo control, como los de la barra superior, siguen por filas. El light leak sigue a pantalla completa. | Encendido | Redondeo: 0,019 |
+| `FreyjaControlBoxes` | Las mezclas de cada control de cristal, con su miniatura y su icono, y las del obturador (pila, efectos desenfocados y velo) se calculan solo en su caja: la unión de sus capas, que ya traen el margen del halo, a píxeles enteros. Cada caja es un intermedio que se pone encima con source-over. Los iconos que no van sobre un solo control, como los de la barra superior, siguen por filas. La rueda del zoom compone todas sus marcas y textos en una caja. La hoja de ajustes va en otra y, dentro de ella, cada opción en la suya. El light leak sigue a pantalla completa. | Encendido | Redondeo: 0,019 |
 | `FreyjaSharedBlurPyramid` | Pirámide de desenfoque compartida a resolución reducida. | Sin implementar, a propósito: los desenfoques son menos del 0,5 % de la GPU | — |
 
 Para apagar uno en la app, añade en *Edit Scheme ▸ Run ▸ Arguments* el argumento con `NO`, por ejemplo `-FreyjaMergeNormalLayers NO`. Una clave que no está deja el valor de `appDefault`. En una traza de Instruments van en *Recording Options ▸ Arguments*.
@@ -116,6 +130,8 @@ El banco falla en dos casos:
 | ReducedIntermediates | 0,751 | 3,896 | 4,063 | 3,004 |
 | por omisión de la app, con las cajas | 0,751 | 3,896 | 4,064 | 3,004 |
 
+`ControlBoxTests` mide lo que no sale en el estado del documento. Las cajas frente al render sin ellas dan 0,020–0,022 en la rueda del zoom y 0,024–0,027 en la hoja, quietas y en movimiento. La hoja frente a `CámaraMenú.pxd` queda en 7,552 (7,551 sin cajas; límite 8,5).
+
 El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones que hacen el mismo trabajo. Además, el banco compone una imagen fija, que no puede mostrar lo que ganan la caché ni componer solo con cambios.
 
 ### La siguiente traza de comprobación
@@ -130,9 +146,5 @@ El tiempo de GPU del simulador no sirve: va de 9 a 98 ms entre configuraciones q
    - girar el teléfono;
    - girar la rueda del zoom;
    - hacer una foto.
-5. Dos trazas, con el mismo recorrido y el teléfono a la misma temperatura:
-   - `Cajas-YES`: todo por omisión, sin argumentos;
-   - `Cajas-NO`: con `-FreyjaControlBoxes NO`.
-
-   Los argumentos se marcan en *Edit Scheme ▸ Profile ▸ Arguments*. Desmarca antes los de la comparación anterior (`-FreyjaMergeNormalLayers NO` y `-FreyjaLiveIntermediateCache NO`).
+5. Una traza con todo por omisión, sin argumentos en *Edit Scheme ▸ Profile ▸ Arguments*. Se compara con `Default` (22/12/2026). Deja la hoja abierta y quieta 3 s, y gira la rueda del zoom sin parar otros 3 s: son los tramos que cambian.
 6. Para comprobar que es la build buena: en la traza tiene que aparecer el hilo `Freyja.render`, los *Points of Interest* «Componer» y «Render CI», y ningún `Freyja.debug.dylib`.
