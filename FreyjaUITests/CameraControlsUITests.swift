@@ -40,7 +40,9 @@ final class CameraControlsUITests: CameraScreenTestCase {
         XCTAssertTrue(control("filterStrip").waitForExistence(timeout: 2))
         XCTAssertFalse(control("shutter").exists, "el selector ocupa la barra inferior")
         control("filterCarousel").swipeLeft()
-        XCTAssertNotEqual(control("filters").value as? String, "Original")
+        // El filtro se aplica al soltar el carrusel, y XCTest puede leer el valor antes de que llegue
+        let filterChanged = expectation(for: NSPredicate(format: "value != %@", "Original"), evaluatedWith: control("filters"))
+        wait(for: [filterChanged], timeout: 3)
         control("filterBack").tap()
         XCTAssertTrue(control("filterStrip").waitForNonExistence(timeout: 2))
     }
