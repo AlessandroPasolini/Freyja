@@ -12,7 +12,8 @@ struct SettingsSheetFidelityTests {
     /// opciones entre 11 y 14,3. Python da menos (hoja 5,02, opciones 8,51) porque dibuja los trazados del documento.
     /// La app usa el SF Symbol y la fuente del sistema, y sus bordes no caen en el mismo subpíxel. A la vista coinciden.
     /// Las opciones 4 a 6 suman además el brillo extra de las etiquetas duplicadas en el .pxd, que la app no copia.
-    private static var regions: [FidelityRegion] {
+    /// También las usa `ControlBoxTests` con las optimizaciones encendidas.
+    static var regions: [FidelityRegion] {
         let sheet = [
             FidelityRegion(name: "Hoja completa", designRect: CameraShapes[.settingsSheet].bounds.insetBy(dx: -6, dy: -6), limit255: 8.5),
             FidelityRegion(name: "Asa", designRect: CameraShapes[.settingsGrabber].bounds.insetBy(dx: -8, dy: -8), limit255: 6.0),

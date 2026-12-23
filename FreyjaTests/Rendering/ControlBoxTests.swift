@@ -3,7 +3,7 @@ import Metal
 import Testing
 @testable import Freyja
 
-/// Calcular los controles de cristal, sus iconos, el obturador y la rueda del zoom dentro de su caja (`blendsControlsInBoxes`) da el mismo
+/// Calcular los controles de cristal, sus iconos, el obturador, la rueda del zoom y la hoja de ajustes dentro de su caja (`blendsControlsInBoxes`) da el mismo
 /// fotograma que fusionarlos en la pantalla entera, también a la escala de un iPhone, donde las cajas no caen en píxeles
 /// enteros, y con los controles pulsados, encendidos o girados.
 @MainActor
@@ -28,8 +28,18 @@ struct ControlBoxTests {
         var enteringWheel = zoomWheel
         enteringWheel.dialPresentation = 0.63
         enteringWheel.dialOpacity = 0.8
+        model.showSettingsSheet()
+        model.toggleOption(SettingsSheetOption.macro.rawValue)
+        clock.now += 1
+        let sheet = model.sceneState(at: clock.now)
+        // Recogiéndose, desplazada a media fila y con una opción pulsada
+        var movingSheet = sheet
+        movingSheet.settingsSheet.growth = 0.71
+        movingSheet.settingsSheet.presentation = 0.9
+        movingSheet.settingsSheet.scrollOffset = 61.3
+        movingSheet.settingsSheet.optionPressAmounts = [4: 0.6]
         return [("documento", .designReference), ("reposo", resting), ("pulsados", pressed), ("encendidos y girados", rotated),
-                ("rueda del zoom", zoomWheel), ("rueda entrando", enteringWheel)]
+                ("rueda del zoom", zoomWheel), ("rueda entrando", enteringWheel), ("hoja abierta", sheet), ("hoja en movimiento", movingSheet)]
     }
 
     @Test(arguments: [2.0, 1179.0 / 720]) func boxesGiveTheSameFrame(pixelsPerPoint: Double) throws {
@@ -57,6 +67,30 @@ struct ControlBoxTests {
             }.max() ?? 0
             print("Mezclas por cajas · \(name) a \(pixelsPerPoint)×: total \(rms), peor control \(worstControl)")
             #expect(rms <= Self.roundingTolerance255, "\(name): \(rms)/255")
+        }
+    }
+
+    /// La hoja de ajustes frente a `CámaraMenú.pxd`, con las cajas y con todo lo que enciende la app, en sus límites de siempre.
+    @Test func settingsSheetInBoxesMatchesPixelmator() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let pixelmator = try Fixture.image(named: "SettingsSheetReference", extension: "heic")
+        let background = try Fixture.image(named: "SettingsSheetBackground", extension: "jpg")
+        let space = DesignSpace(pixelsPerPoint: pixelmator.extent.height / CameraStyleSheet.canvasSize.height, canvasSize: CameraStyleSheet.canvasSize)
+        var inBoxes = RenderOptimizations.none
+        inBoxes.blendsControlsInBoxes = true
+        for (name, optimizations) in [("ninguna", RenderOptimizations.none), ("cajas", inBoxes), ("app", .appDefault)] {
+            let renderer = CameraCompositeRenderer(device: device, optimizations: optimizations)
+            let rendered = SRGBBitmap(image: renderer.composeSettingsSheet(over: background, space: space, state: .designReference),
+                                      extent: space.pixelExtent, context: renderer.liveContext)
+            let reference = SRGBBitmap(image: pixelmator, extent: space.pixelExtent, context: renderer.context)
+            let measured = SettingsSheetFidelityTests.regions.map { region in
+                let scale = space.pixelsPerPoint
+                let rect = CGRect(x: region.designRect.minX * scale, y: region.designRect.minY * scale,
+                                  width: region.designRect.width * scale, height: region.designRect.height * scale)
+                return (region, rendered.rootMeanSquareError255(against: reference, in: rect))
+            }
+            print("Hoja frente a Pixelmator · \(name): " + measured.map { "\($0.name) \(String(format: "%.3f", $1))" }.joined(separator: ", "))
+            for (region, rms) in measured { #expect(rms <= region.limit255, "\(name) · \(region.name): \(rms)/255") }
         }
     }
 

@@ -25,8 +25,8 @@ nonisolated struct RenderOptimizations: Sendable, Equatable, CustomStringConvert
     /// Intermedios de 8 bits (RGBA8) en el contexto del vídeo en vivo en lugar de medio flotante (RGBAh). No es exacto:
     /// pierde precisión en los desenfoques y las mezclas encadenadas.
     var usesReducedIntermediates = false
-    /// Calcular las mezclas de cada control de cristal (con su icono) y las del obturador solo dentro de su caja, en un
-    /// intermedio propio, en lugar de fusionarlas en un kernel que recorre la pantalla entera leyendo todas las capas.
+    /// Calcular las mezclas de cada control de cristal (con su icono), del obturador, de la rueda del zoom y de la hoja de
+    /// ajustes solo dentro de su caja, en un intermedio propio, en lugar de fusionarlas en un kernel que recorre la pantalla entera leyendo todas las capas.
     /// Exacta salvo el redondeo de guardar la caja en el formato de los intermedios.
     var blendsControlsInBoxes = false
 

@@ -322,13 +322,10 @@ nonisolated final class CameraCompositeRenderer {
         let growthOpacity = CGFloat(min(Double(growth) / CameraMotionTokens.sheetGrowthFadeFraction, 1))
         let opacity = CGFloat(min(max(state.opacity, 0), 1)) * growthOpacity
 
-        var output = CompositeKernels.settingsPanel(base, coverage: sheet.panelCoverage.transformed(by: slide), opacity: opacity,
-                                                    recipe: recipe.panel,
-                                                    placement: SettingsPanelPlacement(anchor: CameraMotionTokens.sheetGrowthAnchor,
-                                                                                      scale: growthScale, offsetY: offsetPoints),
-                                                    space: space)
-        output = CompositeKernels.blendLayer(base: output, layer: sheet.grabber.image.transformed(by: slide),
-                                             mode: sheet.grabber.mode, opacity: sheet.grabber.opacity * opacity)
+        let panelCoverage = sheet.panelCoverage.transformed(by: slide)
+        let grabber = sheet.grabber.image.transformed(by: slide)
+        // Cada opción: su círculo, que se mezcla con el panel, y su glifo y su texto, que van encima con source-over
+        var options: [(circle: CIImage, mode: BlendMode, opacity: CGFloat, contents: [CIImage])] = []
         // Hoja desplazada: las opciones se recortan a la ventana de las tres filas, ya movida con la hoja
         let viewport = space.pixelRect(fromDesign: SettingsSheetLayout.viewport).applying(slide)
         let optionCount = max(sheet.options.count, (state.optionContents.keys.max() ?? -1) + 1)
@@ -346,8 +343,6 @@ nonisolated final class CameraCompositeRenderer {
             let clip = { (image: CIImage) in isMoved ? image.cropped(to: viewport) : image }
             let on = CGFloat(state.onAmount(ofOption: index))
             let contentOpacity = opacity * (CameraMotionTokens.optionOffOpacity + (1 - CameraMotionTokens.optionOffOpacity) * on)
-            output = CompositeKernels.blendLayer(base: output, layer: clip(option.circle.image.transformed(by: transform)),
-                                                 mode: option.circle.mode, opacity: option.circle.opacity * opacity)
             // La app pone sus símbolos y textos con la receta del documento; el estado del documento conserva los del .pxd
             var glyph = content.map { content in
                 optionContent("glyph|\(index)") { scene.settingsOptionGlyph(option, glyph: content.glyph, highlighted: false, mode: $0) }
@@ -363,14 +358,29 @@ nonisolated final class CameraCompositeRenderer {
             let label = content.map { content in
                 optionContent("label|\(index)") { scene.settingsOptionLabel(option, text: content.label, mode: $0) }
             } ?? option.label
-            if let glyph {
-                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(glyph.transformed(by: transform)), by: contentOpacity))
+            let contents = [glyph, label].compactMap { $0 }.map {
+                CompositeKernels.scaleOpacity(clip($0.transformed(by: transform)), by: contentOpacity)
             }
-            if let label {
-                output = CompositeKernels.sourceOver(base: output, layer: CompositeKernels.scaleOpacity(clip(label.transformed(by: transform)), by: contentOpacity))
-            }
+            options.append((clip(option.circle.image.transformed(by: transform)), option.circle.mode, option.circle.opacity * opacity, contents))
         }
-        return output
+        // Con las mezclas por cajas, la hoja entera va en una caja y cada opción en la suya dentro de ella: así cada píxel de
+        // la hoja lee una textura por opción y no sus tres capas. Las opciones fuera de la ventana quedan vacías
+        let optionExtents = options.map { option in option.contents.reduce(option.circle.extent) { $0.union($1.extent) } }
+        let sheetBox = optionExtents.reduce(panelCoverage.extent.union(grabber.extent)) { $0.union($1) }
+        return composeInBox(sheetBox, over: base, canvas: space.pixelExtent) { base in
+            var output = CompositeKernels.settingsPanel(base, coverage: panelCoverage, opacity: opacity, recipe: recipe.panel,
+                                                        placement: SettingsPanelPlacement(anchor: CameraMotionTokens.sheetGrowthAnchor,
+                                                                                          scale: growthScale, offsetY: offsetPoints),
+                                                        space: space)
+            output = CompositeKernels.blendLayer(base: output, layer: grabber, mode: sheet.grabber.mode, opacity: sheet.grabber.opacity * opacity)
+            for (option, extent) in zip(options, optionExtents) {
+                output = composeInBox(extent, over: output, canvas: space.pixelExtent) { base in
+                    let circled = CompositeKernels.blendLayer(base: base, layer: option.circle, mode: option.mode, opacity: option.opacity)
+                    return option.contents.reduce(circled) { CompositeKernels.sourceOver(base: $0, layer: $1) }
+                }
+            }
+            return output
+        }
     }
 
     /// La toma de la proporción por omisión coincide con el hueco del documento: se dibujan las formas del .pxd.
