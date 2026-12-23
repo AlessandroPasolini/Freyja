@@ -39,16 +39,16 @@ Cada una lleva la recomendación de `FREYJA_SPEC.md` §17. Basta con escribir «
 
 Estas reglas existen porque el generador (`Tools/design-import`) lee los .pxd y las pruebas miden la fidelidad del render contra lo que guarda Pixelmator.
 
-- [ ] **Un documento por superficie**, como hasta ahora (`Cámara copia.pxd`, `CámaraMenú.pxd`, `Ajustes.pxd`). Dibújala **sobre una captura aplanada de la pantalla principal**, como en `CámaraMenú.pxd`, para que se vea en contexto.
-- [ ] **Lienzo** de 720 × 1560 pt (o 1,4× como `CámaraMenú.pxd`, indicándolo), en sRGB. Si exportas en Display P3, avisa: el generador tiene que convertirlo.
-- [ ] **Rejilla 21 × 21** (3 × 3 celdas de 7 × 7 módulos) sobre la superficie del panel. Todo elemento cae en módulos o en medios módulos. Puedes dejar una capa «rejilla» oculta como guía.
-- [ ] **Nombres de capa descriptivos y estables** (por ejemplo «Waveform · traza», «Zebra · patrón»). El generador localiza las capas por su id y comprueba el nombre; si cambias un nombre, dilo.
-- [ ] **Un grupo por estado**: reposo, pulsado, encendido (amarillo), deshabilitado/no disponible y, si aplica, alerta (rojo). Los estados que no dibujes los tendrá que inventar el código, y eso rompe la regla de seguir el diseño.
-- [ ] **Colores del sistema de Freyja**: blanco apagado, amarillo `activeIconColor` encendido, rojo solo para la linterna y las alertas graves. **No uses un gris para «apagado»**: la regla de la app es que apagado es blanco. «No disponible» sí necesita un tratamiento propio, distinto de «apagado» (ver B10).
-- [ ] **Tipografía**: SF Pro Display de anchura estándar. Cifras: usa las tabulares (todas del mismo ancho), para que los números que cambian no hagan bailar el texto.
-- [ ] **Iconos**: SF Symbols (los convierte el generador). Anota el nombre del símbolo en el nombre de la capa.
-- [ ] **Texto de ejemplo realista**: «1/48», «ISO 800», «5600 K», «00:12:04:18», no «Lorem». Ayuda a medir anchos y caídas de línea.
-- [ ] **Una imagen de referencia por estado**: exporta un PNG por estado a `Design/` para que el agente compare.
+- [x] **Un documento por superficie**, como hasta ahora (`Cámara copia.pxd`, `CámaraMenú.pxd`, `Ajustes.pxd`). Dibújala **sobre una captura aplanada de la pantalla principal**, como en `CámaraMenú.pxd`, para que se vea en contexto.
+- [x] **Lienzo** de 720 × 1560 pt (o 1,4× como `CámaraMenú.pxd`, indicándolo), en sRGB. Si exportas en Display P3, avisa: el generador tiene que convertirlo.
+- [x] **Rejilla 21 × 21** (3 × 3 celdas de 7 × 7 módulos) sobre la superficie del panel. Todo elemento cae en módulos o en medios módulos. Puedes dejar una capa «rejilla» oculta como guía.
+- [x] **Nombres de capa descriptivos y estables** (por ejemplo «Waveform · traza», «Zebra · patrón»). El generador localiza las capas por su id y comprueba el nombre; si cambias un nombre, dilo.
+- [x] **Un grupo por estado**: reposo, pulsado, encendido (amarillo), deshabilitado/no disponible y, si aplica, alerta (rojo). Los estados que no dibujes los tendrá que inventar el código, y eso rompe la regla de seguir el diseño.
+- [x] **Colores del sistema de Freyja**: blanco apagado, amarillo `activeIconColor` encendido, rojo solo para la linterna y las alertas graves. **No uses un gris para «apagado»**: la regla de la app es que apagado es blanco. «No disponible» sí necesita un tratamiento propio, distinto de «apagado» (ver B10).
+- [x] **Tipografía**: SF Pro Display de anchura estándar. Cifras: usa las tabulares (todas del mismo ancho), para que los números que cambian no hagan bailar el texto.
+- [x] **Iconos**: SF Symbols (los convierte el generador). Anota el nombre del símbolo en el nombre de la capa.
+- [x] **Texto de ejemplo realista**: «1/48», «ISO 800», «5600 K», «00:12:04:18», no «Lorem». Ayuda a medir anchos y caídas de línea.
+- [x] **Una imagen de referencia por estado**: exporta un PNG por estado a `Design/` para que el agente compare.
 
 ---
 
